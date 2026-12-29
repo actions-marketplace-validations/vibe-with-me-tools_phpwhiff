@@ -1,6 +1,6 @@
 """Write props.blood: the settings of the rules, from tools/props.txt.
 
-    python3 -I tools/gen_props.py tools/props.txt > props.blood
+    python3 -I tools/gen_props.py tools/props.txt > src/props.blood
 
 Each line is: field, type, default, rule, property. A `map` holds a property that many rules have.
 """

@@ -132,7 +132,7 @@ phpwhiff is useful to you, so is their work, and PHP_CodeSniffer takes
   contributors. MIT.
 - [PHPCSExtra](https://github.com/PHPCSStandards/PHPCSExtra) and
   [PHPCSUtils](https://github.com/PHPCSStandards/PHPCSUtils), by their contributors. LGPL 3.0 or later. This covers
-  `extra.blood`, `utils.blood` and `arraykey.blood`.
+  `extra.blood`, `utils.blood` and `arraykey.blood` in `src`.
 
 phpwhiff is a rewrite of parts of them, and is not made or endorsed by any of them. The rest is under the BSD
 3-Clause licence. See `LICENSE` and the folder `licenses`.

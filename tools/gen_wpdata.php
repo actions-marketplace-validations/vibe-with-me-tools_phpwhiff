@@ -2,7 +2,7 @@
 /**
  * Writes wpdata.blood: the names that the WordPress rules know, out of WordPressCS and of PHP itself.
  *
- *     php tools/gen_wpdata.php VENDOR_DIR > wpdata.blood
+ *     php tools/gen_wpdata.php VENDOR_DIR > src/wpdata.blood
  */
 $vendor = $argv[1];
 $php = [

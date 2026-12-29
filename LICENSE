@@ -4,10 +4,11 @@ options and the reports come from them. phpwhiff is not made or endorsed by the 
 1. PHP_CodeSniffer, https://github.com/PHPCSStandards/PHP_CodeSniffer, BSD 3-Clause.
    This licence also covers what phpwhiff adds itself.
 2. WordPress Coding Standards, https://github.com/WordPress/WordPress-Coding-Standards, MIT.
-   The files whose names start with `wp_`, `wpdata.blood`, and the WordPress rulesets in `standards.blood`.
-3. PHPCSExtra, https://github.com/PHPCSStandards/PHPCSExtra, LGPL 3.0 or later. The file `extra.blood`.
-4. PHPCSUtils, https://github.com/PHPCSStandards/PHPCSUtils, LGPL 3.0 or later. The files `utils.blood` and
-   `arraykey.blood`.
+   In the folder `src`: the files whose names start with `wp_`, `wpdata.blood`, and the WordPress rulesets in
+   `standards.blood`.
+3. PHPCSExtra, https://github.com/PHPCSStandards/PHPCSExtra, LGPL 3.0 or later. The file `src/extra.blood`.
+4. PHPCSUtils, https://github.com/PHPCSStandards/PHPCSUtils, LGPL 3.0 or later. The files
+   `src/utils.blood` and `src/arraykey.blood`.
 
 A program built from all of this holds LGPL code. You may use it for anything. Whoever passes it on, changed
 or not, has to pass on the source of those three files too, under the LGPL, and let people build the program

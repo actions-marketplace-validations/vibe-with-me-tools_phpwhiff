@@ -1,7 +1,7 @@
 """Write rules.blood: the table of rules, the tokens each one looks at, and the call for each.
 
     php tools/listen.php PHPCS_DIR STANDARD > tools/listen.json
-    python3 -I tools/gen_rules.py tools/listen.json tools/calls.txt > rules.blood
+    python3 -I tools/gen_rules.py tools/listen.json tools/calls.txt > src/rules.blood
 """
 import json
 import sys

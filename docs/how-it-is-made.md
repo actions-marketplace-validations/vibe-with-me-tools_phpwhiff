@@ -1,5 +1,7 @@
 # How it is made
 
+Everything in the first column is in the folder `src`.
+
 | Files | What they do |
 |---|---|
 | `lexer.blood` | splits PHP into tokens as PHP itself does |

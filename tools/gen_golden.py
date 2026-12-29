@@ -1,6 +1,6 @@
 """Write golden_tests.blood: small PHP files and what PHP_CodeSniffer says about them.
 
-    python3 -I tools/gen_golden.py PHPCS_DIR tests > golden_tests.blood
+    python3 -I tools/gen_golden.py PHPCS_DIR tests > src/golden_tests.blood
 
 The files in `tests/wordpress` need WordPressCS installed beside PHP_CodeSniffer.
 """

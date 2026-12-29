@@ -23,7 +23,7 @@ jobs:
           merge-multiple: true
       - name: Check that the tag and the program agree
         run: |
-          grep -q "VERSION: str = \"${GITHUB_REF_NAME#v}\"" main.blood
+          grep -q "VERSION: str = \"${GITHUB_REF_NAME#v}\"" src/main.blood
       - name: Make the draft release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -55,5 +55,5 @@ pub fn both(a: [u64; 4], b: [u64; 4]) -> [u64; 4] { [a[0] | b[0], a[1] | b[1], a
 pub fn has(set: [u64; 4], t: u8) -> bool {
     (set[(t >> 6).to_u64()] >> (t & 63).to_u64()) & 1 == 1
 }''')
-open('tokens.blood','w').write('\n'.join(o)+'\n')
+open('src/tokens.blood','w').write('\n'.join(o)+'\n')
 print(len(names)); json.dump(idx,open('idx.json','w'))

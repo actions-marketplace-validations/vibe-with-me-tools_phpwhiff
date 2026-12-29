@@ -1,6 +1,6 @@
 """Write templates.blood: the messages of PHP_CodeSniffer and WordPressCS that have a place for a value in them.
 
-    python3 -I tools/gen_templates.py VENDOR_DIR rules.blood > templates.blood
+    python3 -I tools/gen_templates.py VENDOR_DIR src/rules.blood > src/templates.blood
 
 A ruleset can replace a message and use the same values, so they have to be found in the finished text.
 """

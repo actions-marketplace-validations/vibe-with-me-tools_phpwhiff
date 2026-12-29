@@ -1,7 +1,7 @@
 """Write standards.blood: the rulesets of PSR1, PSR2, PSR12 and WordPress as their projects ship them, without
 comments, and the names of every rule of those projects, so that a missing one can be named.
 
-    python3 -I tools/gen_standards.py VENDOR_DIR rules.blood > standards.blood
+    python3 -I tools/gen_standards.py VENDOR_DIR src/rules.blood > src/standards.blood
 """
 import os
 import re
