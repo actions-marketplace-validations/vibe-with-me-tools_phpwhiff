@@ -76,7 +76,7 @@ jobs:
           echo "$(brew --prefix php@8.3)/bin" >> "$GITHUB_PATH"
       - name: Compare with PHP_CodeSniffer
         if: matrix.name == 'linux-x64' || (matrix.name == 'macos-arm64' && !startsWith(github.ref, 'refs/tags/'))
-        run: tools/ci-compare.sh dist/linux-x64/phpwhiff/phpwhiff "$RUNNER_TEMP/originals"
+        run: tools/ci-compare.sh dist/${{ matrix.name }}/phpwhiff/phpwhiff "$RUNNER_TEMP/originals"
       - uses: actions/upload-artifact@v7
         with:
           name: phpwhiff-${{ matrix.name }}
