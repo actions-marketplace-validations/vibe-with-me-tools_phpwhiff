@@ -1,0 +1,28 @@
+name: phpwhiff
+description: Check PHP code style with the rules of PHP_CodeSniffer, many times faster
+author: vibe-with-me-tools
+branding: { icon: zap, color: red }
+inputs:
+  args:
+    description: What to pass to phpwhiff, for example `--standard=WordPress src`. Without it, phpcs.xml decides.
+    default: ""
+  version:
+    description: A version such as 0.2.0, or latest
+    default: latest
+runs:
+  using: composite
+  steps:
+    - name: Install phpwhiff
+      shell: bash
+      run: sh "$GITHUB_ACTION_PATH/install.sh" --version "$VERSION" --dir "$RUNNER_TEMP/phpwhiff" && echo "$RUNNER_TEMP/phpwhiff" >> "$GITHUB_PATH"
+      env:
+        VERSION: ${{ inputs.version }}
+    - name: Check the code
+      shell: bash
+      run: |
+        # The matcher turns each line of the report into a note on the pull request.
+        echo "::add-matcher::$GITHUB_ACTION_PATH/tools/matcher.json"
+        read -r -a args <<< "$ARGS"
+        phpwhiff --report=emacs --basepath=. "${args[@]}" < /dev/null
+      env:
+        ARGS: ${{ inputs.args }}

@@ -1,0 +1,7 @@
+- id: phpwhiff
+  name: phpwhiff
+  description: Check PHP code style with the rules of PHP_CodeSniffer
+  language: system
+  entry: phpwhiff
+  types: [php]
+  require_serial: true

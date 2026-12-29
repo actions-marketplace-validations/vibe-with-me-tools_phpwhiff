@@ -1,0 +1,14 @@
+{
+  "problemMatcher": [
+    {
+      "owner": "phpwhiff-error",
+      "severity": "error",
+      "pattern": [{ "regexp": "^(.+?):(\\d+):(\\d+): error - (.+)$", "file": 1, "line": 2, "column": 3, "message": 4 }]
+    },
+    {
+      "owner": "phpwhiff-warning",
+      "severity": "warning",
+      "pattern": [{ "regexp": "^(.+?):(\\d+):(\\d+): warning - (.+)$", "file": 1, "line": 2, "column": 3, "message": 4 }]
+    }
+  ]
+}
