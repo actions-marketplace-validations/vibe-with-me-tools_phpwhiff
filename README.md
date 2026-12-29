@@ -48,13 +48,15 @@ phpwhiff --report=checkstyle src         # for a build server; also junit, json,
 
 ## How bloody fast?
 
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/speed-dark.svg">
   <img src="assets/speed-light.svg" alt="Seconds to check a project. WooCommerce src, 1,732 files, WordPress standard: phpcs 70.1, phpcs on four cores 20.1, phpwhiff 0.36. Laravel src, 1,767 files, PSR-12: phpcs 11.0, on four cores 2.92, phpwhiff 0.06." width="100%">
 </picture>
+</p>
 
-`phpcs` uses one core unless you pass `--parallel`, so the fair race is the middle bar: phpwhiff is 47 to 55 times
-faster there. These are times on one Linux machine with four cores. [All the timings](docs/benchmarks.md) include
+`phpcs` uses one core unless you pass `--parallel`, so the fair race is the middle bar: phpwhiff is about 50
+times faster there. These are times on one Linux machine with four cores. [All the timings](docs/benchmarks.md) include
 smaller jobs, where the gap is smaller too, and `phpcs` with its cache, which is close. `tools/bench.py` times your own
 project.
 

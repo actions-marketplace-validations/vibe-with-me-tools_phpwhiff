@@ -100,7 +100,7 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     rules.finish(names, o)?
     if rules.missing.len() > 0 {
         let list = std.text.join(rules.missing, "\n  ")
-        let what = "${rules.missing.len()} of the ${rules.missing.len() + rules.on.len()} rules of ${rules.name} are not in phpwhiff yet:\n  $list"
+        let what = "${rules.missing.len()} of the ${rules.missing.len() + rules.on.len()} rules of ${if rules.name == "" { std.text.join(o.standards, ", ") } else { rules.name }} are not in phpwhiff yet:\n  $list"
         if !o.partial { fail Trouble { text: "$what\nNothing was checked. Add --partial to run the other ${rules.on.len()}." } }
         if !o.quiet { std.sys.Stdio.eprintln("phpwhiff: $what\nThey were not run.") }
     }
