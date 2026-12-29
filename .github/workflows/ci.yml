@@ -1,0 +1,63 @@
+# Builds and tests phpwhiff on Linux and macOS, and compares it with PHP_CodeSniffer.
+#
+# While the repository is private, pushes run nothing, because private runs use up the account's included usage,
+# and macOS uses the most. Start it by hand under Actions if you want one. In a public repository these runners are free.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.workflow }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.26"
+
+jobs:
+  build:
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the Blood compiler
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Test
+        run: blood test
+      - name: Build and pack
+        run: tools/package.sh ${{ matrix.name }}
+      - name: Build one that needs no libraries
+        if: matrix.name == 'linux-x64'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq musl-dev
+          tools/package.sh linux-x64-static --target x86_64-unknown-linux-musl
+      - name: Try it
+        run: |
+          dist/${{ matrix.name }}/phpwhiff/phpwhiff --version
+          dist/${{ matrix.name }}/phpwhiff/phpwhiff --standard=WordPress --report=summary tests || [ $? -lt 3 ]
+      - name: Compare with PHP_CodeSniffer
+        if: matrix.name == 'linux-x64'
+        run: tools/ci-compare.sh dist/linux-x64/phpwhiff/phpwhiff "$RUNNER_TEMP/originals"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: phpwhiff-${{ matrix.name }}
+          path: dist/*.tar.gz
+          retention-days: 5
