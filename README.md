@@ -22,7 +22,8 @@ WordPress standards by heart, and gives the same messages.
 
 ## Try it
 
-phpwhiff runs on Linux, and on a [Mac with Apple silicon](#on-a-mac). This puts one program into `~/.local/bin`:
+phpwhiff runs on Linux, and on a [Mac with Apple silicon](#on-a-mac). From release 0.2.0 on, this
+puts one program into `~/.local/bin`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/vibe-with-me-tools/phpwhiff/main/install.sh | sh
