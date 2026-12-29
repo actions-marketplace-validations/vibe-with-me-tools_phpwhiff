@@ -22,16 +22,26 @@ WordPress standards by heart, and gives the same messages.
 
 ## Try it
 
-phpwhiff runs on Linux, and on a [Mac with Apple silicon](#on-a-mac). You need the Blood compiler and Clang 16 or newer.
-Building takes seconds:
+phpwhiff runs on Linux, and on a [Mac with Apple silicon](#on-a-mac). This puts one program into `~/.local/bin`:
 
 ```sh
-curl -fsSL https://blood-lang.org/install.sh | sh
-export PATH="$HOME/.blood/bin:$PATH"
+curl -fsSL https://raw.githubusercontent.com/vibe-with-me-tools/phpwhiff/main/install.sh | sh
+```
 
+As a GitHub Action, it can check every pull request and put its notes beside the code:
+
+```yaml
+- uses: actions/checkout@v7
+- uses: vibe-with-me-tools/phpwhiff@v0.2.0
+  with:
+    args: --standard=WordPress .
+```
+
+Or build it yourself, with the [Blood](https://blood-lang.org) compiler and Clang 16 or newer. It takes seconds:
+
+```sh
 git clone https://github.com/vibe-with-me-tools/phpwhiff && cd phpwhiff
 blood build . -o phpwhiff
-./phpwhiff --standard=WordPress path/to/your/plugin
 ```
 
 Then use it as you use `phpcs`:
@@ -96,10 +106,10 @@ python3 tools/compare.py --phpcs vendor/squizlabs/php_codesniffer --whiff ./phpw
 
 ## On a Mac
 
-You need Apple silicon, macOS 15 or newer and Apple's command line tools (`xcode-select --install`). Every change to
-phpwhiff is built and tested on a Mac at GitHub, [where you can see the result](../../actions/workflows/ci.yml). The
-big comparison and all the timings here were made on Linux, so how fast it is on your Mac is still an open question:
-`tools/bench.py` answers it.
+You need Apple silicon and macOS 15 or newer, and to build it yourself also Apple's command line tools
+(`xcode-select --install`). GitHub [builds and tests phpwhiff on a Mac](../../actions/workflows/ci.yml), and no release
+is made unless that passes. The big comparison and all the timings here were made on Linux, so how fast it is on your
+Mac is still an open question: `tools/bench.py` answers it.
 
 ## Questions people ask
 
