@@ -1,0 +1,50 @@
+# Tries the published release the way a new user would: the install line of the README, and the action.
+name: Published release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the install line of the README
+        run: |
+          line="$(grep -m1 '^curl .*install\.sh | sh$' README.md)"
+          echo "$line"
+          sh -c "$line"
+          "$HOME/.local/bin/phpwhiff" --version
+      - name: Make two small files
+        run: |
+          mkdir try
+          printf '<?php\n\necho 1;\n' > try/good.php
+          printf '<?php\n\nif(true) { echo 1; }\n' > try/bad.php
+      - uses: vibe-with-me-tools/phpwhiff@v0.2.0
+        with: { args: "--standard=PSR12 try/good.php" }
+      - uses: vibe-with-me-tools/phpwhiff@v0.2.0
+        id: bad
+        continue-on-error: true
+        with: { args: "--standard=PSR12 try/bad.php" }
+      - name: The action has to fail when there are problems
+        run: test "${{ steps.bad.outcome }}" = failure
+  alpine:
+    runs-on: ubuntu-24.04
+    container: alpine:3
+    timeout-minutes: 10
+    steps:
+      - run: |
+          apk add --no-cache curl
+          curl -fsSL https://raw.githubusercontent.com/vibe-with-me-tools/phpwhiff/main/install.sh | sh
+          printf '<?php\n\necho 1;\n' > good.php
+          "$HOME/.local/bin/phpwhiff" --standard=PSR12 good.php

@@ -40,6 +40,27 @@ repos:
         require_serial: true
 ```
 
+## On GitHub
+
+The action installs phpwhiff and shows each message beside its line in the pull request. The job fails when there are
+problems, as it does with `phpcs`.
+
+```yaml
+name: Code style
+on: [pull_request]
+jobs:
+  phpwhiff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: vibe-with-me-tools/phpwhiff@v0.2.0
+        with:
+          args: --standard=WordPress src
+```
+
+Leave out `args` to use your own `phpcs.xml`. `version: 0.2.0` keeps the program at that release. Without it, the
+newest one is used.
+
 ## Beside phpcs
 
 Keep `phpcs` and `phpcbf` in `composer.json`. A good first step is to let phpwhiff answer in the editor and before
