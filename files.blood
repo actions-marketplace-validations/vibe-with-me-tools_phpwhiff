@@ -1,0 +1,165 @@
+/// Finds the files to check and checks them, several at a time.
+namespace whiff
+
+/// Whether the name ends in one of the extensions to check; `.blade.php` counts as `blade.php` and `php`.
+priv fn has_extension(name: str, extensions: Vec<str>) -> bool {
+    let b = bytes_of(name)
+    if b.len > 0 && b[0] == '.' { return false }
+    for i in 0..b.len {
+        if b[i] == '.' { for e in extensions { if text_of(b[(i + 1)..b.len]) == e { return true } } }
+    }
+    false
+}
+
+priv struct Finder { patterns: Vec<Pattern>, folders: Vec<Pattern>, seen: Map<str, bool>, base: str }
+
+priv fn Finder.skips(f: Finder, path: str, folder: bool) -> bool {
+    for p in if folder { f.folders } else { f.patterns } {
+        let at = if p.relative && path.starts_with("${f.base}/") { path[(f.base.len() + 1)..].clone() } else { path.clone() }
+        if p.matches(at) { return true }
+    }
+    false
+}
+
+/// Every file to check, in order of name.
+pub fn find_files(r: Rules, o: Options) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Trouble } {
+    let f = Finder { patterns: [], folders: [], seen: Map.new<str, bool>(), base: "" }
+    for list in [o.ignore.view_of(), r.ignore.view_of()] {
+        for p in list {
+            f.patterns.push(p.clone())
+            // A pattern for all that is in a folder also spares looking into it.
+            if p.text.ends_with("/*") { f.folders.push(Pattern.of("${p.text[0..(p.text.len() - 2)]}(?=/|$$)", p.relative)?) }
+        }
+    }
+    let out: Vec<str> = []
+    for given in o.files {
+        let path = std.sys.Fs.resolve(given)?
+        if !exists(path) { fail Trouble { text: "The file \"$given\" does not exist." } }
+        if is_folder(path) {
+            f.base = path.clone()
+            f.look(path, o, mut out)
+        } else {
+            f.base = dir_of(path)
+            let name = path[((last_of(path, "/") ?? 0) + 1)..].clone()
+            if !has_extension(name, o.extensions) {
+                // The original says nothing here, and the file looks clean.
+                if !o.quiet { std.sys.Stdio.eprintln("phpwhiff: $given was not checked: --extensions has ${std.text.join(o.extensions, ",")}") }
+            } else if !f.skips(path, false) && !out.contains(path) { out.push(path) }
+        }
+    }
+    out
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn Finder.look(mut f: Finder, dir: str, o: Options, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+    for e in entries {
+        let path = "$dir/${e.name}"
+        let folder = e.kind == std.sys.FileKind.Dir
+        if e.kind == std.sys.FileKind.Symlink {
+            // A link counts as what it leads to, once.
+            let real = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => continue }
+            if f.seen.contains(real) || path.starts_with("$real/") { continue }
+            f.seen.insert(real.clone(), true)
+            folder = is_folder(real)
+        }
+        if folder {
+            if !o.local && !f.skips(path, true) { f.look(path, o, mut out) }
+        } else if has_extension(e.name, o.extensions) && !f.skips(path, false) { out.push(path) }
+    }
+}
+
+priv fn check_file(path: str, r: Rules, o: Options) -> Result needs { std.sys.Fs } {
+    try { check_source(path, std.sys.Fs.read(path)?, r, o) } catch {
+        std.sys.IoError { .. } => {
+            let text = "Error opening file; file no longer exists or you do not have access to read the file"
+            Result { path: path.clone(), errors: 1, messages: [Message { line: 1, column: 1, level: .Error, fixable: false, severity: 5, source: "Internal.LocalFile", text }] }
+        },
+    }
+}
+
+/// Checks the files on as many threads as `--parallel` says, or on every core.
+/// The rule that needs all files at once.
+const DUPLICATE: str = "Generic.Classes.DuplicateClassName.Found"
+
+/// Keeps the messages about classes whose name an earlier class has too, and says where that one is.
+pub fn settle_classes(mut results: Vec<Result>) {
+    let first = Map.new<str, (str, i64, i64)>()
+    for n in 0..results.len() {
+        if results[n].classes.len() == 0 { continue }
+        let path = results[n].path.clone()
+        for c in results[n].classes.clone() {
+            let key = low_of(c.name)
+            let before = first.get_cloned(key)
+            if before is .None { first.insert(key, (path.clone(), c.line, c.column)) }
+            for m in 0..results[n].messages.len() {
+                let x = results[n].messages[m]
+                if x.source != DUPLICATE || x.line.to_i64() != c.line || x.column.to_i64() != c.column { continue }
+                if before is .Some((file, line, _)) {
+                    results[n].messages[m].text = "Duplicate ${c.kind} name \"${c.name}\" found; first defined in $file on line $line"
+                } else {
+                    let error = x.level == Level.Error
+                    let _gone = results[n].messages.try_remove(m)
+                    if error { results[n].errors -= 1 } else { results[n].warnings -= 1 }
+                }
+                break
+            }
+        }
+    }
+}
+
+/// What a wrong setting brings up: said once in a run, not in every file.
+const ONCE: [str; 6] = [
+    "WordPress.NamingConventions.PrefixAllGlobals.ForbiddenPrefixPassed", "WordPress.NamingConventions.PrefixAllGlobals.InvalidPrefixPassed",
+    "WordPress.NamingConventions.PrefixAllGlobals.ShortPrefixPassed", "WordPress.Arrays.MultipleStatementAlignment.InvalidPropertyPassed",
+    "WordPress.Utils.I18nTextDomainFixer.InvalidNewDomain", "WordPress.Utils.I18nTextDomainFixer.ReservedNewDomain"
+]
+
+priv fn settle_settings(mut results: Vec<Result>) {
+    let told: Vec<str> = []
+    for n in 0..results.len() {
+        if results[n].sets { continue }
+        let m: u64 = 0
+        while m < results[n].messages.len() && results[n].messages[m].line == 1 {
+            let x = results[n].messages[m]
+            if !is_one_of(x.source, ONCE) { m += 1; continue }
+            let said = "${x.source} ${x.text}"
+            if !told.contains(said) { told.push(said); m += 1; continue }
+            let error = x.level == Level.Error
+            let _gone = results[n].messages.try_remove(m)
+            if error { results[n].errors -= 1 } else { results[n].warnings -= 1 }
+        }
+    }
+}
+
+pub fn check_files(files: Vec<str>, r: Rules, o: Options) -> Vec<Result> needs { std.sys.Fs, std.tasks.Tasks } {
+    let results = run_files(files, r, o)
+    settle_classes(mut results)
+    settle_settings(mut results)
+    results
+}
+
+priv fn run_files(files: Vec<str>, r: Rules, o: Options) -> Vec<Result> needs { std.sys.Fs, std.tasks.Tasks } {
+    if o.parallel == 1 || files.len() < 2 { return files.map { path => check_file(path, r, o) } }
+    if o.parallel == 0 { return std.tasks.par_map_dynamic(files, 1) { path => check_file(path, r, o) } }
+    // Each lane takes the next file until none is left.
+    let next = std.sync.Atomic.new<u64>(0)
+    let lanes: Vec<u64> = []
+    for i in 0..o.parallel.to_u64() { lanes.push(i) }
+    let parts = std.tasks.par_map_dynamic(lanes, 1) { _lane =>
+        let mine: Vec<(u64, Result)> = []
+        while true {
+            let i = next.fetch_add(1, .Relaxed)
+            if i >= files.len() { break }
+            mine.push((i, check_file(files[i], r, o)))
+        }
+        mine
+    }
+    let all: Vec<(u64, Result)> = []
+    for part in parts { for x in part { all.push((x.0, x.1.clone())) } }
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    all.map { x => x.1.clone() }
+}

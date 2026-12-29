@@ -1,0 +1,664 @@
+/// Links tokens up: lines and columns, brackets, scopes, nesting, and the comments that switch
+/// rules off.
+namespace whiff
+
+/// Kinds whose text may hold a tab.
+priv const S_MAY_HOLD_TABS: [u64; 4] = set_of([
+    T_WHITESPACE, T_COMMENT, T_DOC_COMMENT, T_DOC_COMMENT_WHITESPACE, T_DOC_COMMENT_STRING,
+    T_CONSTANT_ENCAPSED_STRING, T_DOUBLE_QUOTED_STRING, T_START_HEREDOC, T_START_NOWDOC, T_HEREDOC,
+    T_NOWDOC, T_END_HEREDOC, T_END_NOWDOC, T_INLINE_HTML, T_YIELD_FROM,
+])
+
+/// Kinds that show a brace after them opens a string offset, not a scope.
+priv const S_BEFORE_OFFSET: [u64; 4] = both(S_ASSIGNMENT_TOKENS, set_of([
+    T_DOLLAR, T_VARIABLE, T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_COMMA, T_OPEN_PARENTHESIS,
+]))
+
+/// Scopes nest too deeply to follow.
+pub struct TooDeep {}
+
+/// Tokenizes `src` and links every token up. `tab_width` 0 leaves tabs alone.
+pub fn File.parse(path: str, move src: Vec<u8>, tab_width: i64, annotations: bool) -> File fails { TooDeep } {
+    let eol = Eol.of(src)
+    let raw = convert(src, eol)
+    let f = File { path: path.clone(), source_len: src.len(), data: move src, eol, tab_width, n: raw.len().to_i64() }
+    f.kinds = Vec.with_capacity<u8>(raw.len())
+    f.tokens = Vec.with_capacity<Token>(raw.len())
+    for r in raw {
+        f.kinds.push(r.kind)
+        f.tokens.push(Token { start: r.start, end: r.end, from: r.start, to: r.end })
+    }
+    f.place(annotations)
+    f.link_brackets()
+    f.link_nests()
+    f.link_scopes()?
+    f.link_levels()
+    f.settle()
+    for k in f.kinds { f.present[(k / 64).to_u64()] |= 1 << (k % 64).to_u64() }
+    f
+}
+
+/// How many characters `b` holds; its bytes when it isn't UTF-8.
+pub fn width(b: [u8]) -> i64 {
+    let high = false
+    for c in b { if c >= HIGH { high = true } }
+    if !high { return b.len.to_i64() }
+    try { std.bytes.validate_utf8(b)? } catch { std.Malformed { .. } => { return b.len.to_i64() } }
+    let n: i64 = 0
+    for c in b { if (c & 0xC0) != 0x80 { n += 1 } }
+    n
+}
+
+priv struct Seen { tab: bool, high: bool, eol: bool }
+
+priv fn scan(b: [u8], eol: Eol) -> Seen {
+    let s = Seen { tab: false, high: false, eol: false }
+    let last: u8 = if eol == Eol.Cr { '\r' } else { '\n' }
+    for i in 0..b.len {
+        let c = b[i]
+        if c == '\t' { s.tab = true }
+        if c >= HIGH { s.high = true }
+        if c == last && (eol != Eol.CrLf || (i > 0 && b[i - 1] == '\r')) { s.eol = true }
+    }
+    s
+}
+
+/// Gives each token its line, column and length, and turns its tabs into spaces.
+pub fn File.place(mut f: File, annotations: bool) {
+    let line: i32 = 1
+    let column: i32 = 1
+    let notes = false
+    let eol = f.eol
+    let eol_len = eol.len().to_i32()
+    for i in 0..f.kinds.len() {
+        let kind = f.kinds[i]
+        let known = KNOWN_LENGTHS[kind.to_u64()]
+        f.tokens[i].line = line
+        f.tokens[i].column = column
+        if known > 0 {
+            f.tokens[i].length = known.to_i32()
+            column += known.to_i32()
+            continue
+        }
+        let a = f.tokens[i].start.to_u64()
+        let b = f.tokens[i].end.to_u64()
+        let seen = scan(f.data[a..b], eol)
+        let len: i32 = 0
+        if seen.tab && f.tab_width > 0 && has(S_MAY_HOLD_TABS, kind) {
+            len = f.expand(i, column)
+        } else {
+            len = if seen.high { width(f.data[a..b]).to_i32() } else { (b - a).to_i32() }
+        }
+        column += len
+        if seen.eol {
+            line += 1
+            column = 1
+            len -= eol_len
+        }
+        f.tokens[i].length = len
+        if !notes && (kind == T_COMMENT || kind == T_DOC_COMMENT_STRING || kind == T_DOC_COMMENT_TAG) {
+            notes = is_note(f.data[a..b])
+        }
+    }
+    if notes { f.read_notes(line.to_u64() + 2, annotations) }
+}
+
+/// Writes the text of token `i` again with spaces for its tabs, and answers its length.
+pub fn File.expand(mut f: File, i: u64, from: i32) -> i32 {
+    let w = f.tab_width.to_i32()
+    let at = f.data.len().to_u32()
+    let column = from
+    let length: i32 = 0
+    let x = f.tokens[i].start.to_u64()
+    let end = f.tokens[i].end.to_u64()
+    while x < end {
+        let p = x
+        while x < end && f.data[x] != '\t' { x += 1 }
+        if x > p {
+            let n = width(f.data[p..x]).to_i32()
+            column += n
+            length += n
+            for y in p..x { let c = f.data[y]; f.data.push(c) }
+        }
+        if x < end {
+            let pad = w - (column + w - 1) % w
+            column += pad
+            length += pad
+            for _ in 0..pad { f.data.push(' ') }
+            x += 1
+        }
+    }
+    f.tokens[i].start = at
+    f.tokens[i].end = f.data.len().to_u32()
+    length
+}
+
+/// The text of a comment without its marks.
+pub fn comment_text(b: [u8]) -> [u8] {
+    let s: u64 = 0
+    let e = b.len
+    while s < e && (b[s] == ' ' || b[s] == '\t' || b[s] == '/' || b[s] == '*' || b[s] == '#') { s += 1 }
+    while e > s && (b[e - 1] == ' ' || b[e - 1] == '*' || b[e - 1] == '/' || b[e - 1] == '\t' || b[e - 1] == '\r' || b[e - 1] == '\n') { e -= 1 }
+    b[s..e]
+}
+
+/// Where `needle` first is in `b`.
+pub fn find_in(b: [u8], needle: str) -> Option<u64> {
+    let n = needle.len()
+    if n > b.len { return .None }
+    let w: [u8] = needle
+    for i in 0..(b.len - n + 1) {
+        if b[i] == w[0] && b[i..(i + n)] == w { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether a comment is an instruction to the checker.
+priv fn is_note(b: [u8]) -> bool {
+    let t = comment_text(b)
+    reads(t, 0, "phpcs:") || reads(t, 0, "@phpcs:") || find_in(t, "@codingStandards") is .Some(_)
+}
+
+priv fn Ignore.empty(i: Ignore) -> bool { !i.all && i.codes.len() == 0 && i.except.len() == 0 }
+
+/// Whether `code` is `rule` or lies under it.
+priv fn under(code: str, rule: str) -> bool {
+    code == rule || (code.len() > rule.len() && code.starts_with(rule) && code.byte(rule.len()) == '.')
+}
+
+pub fn File.mark(mut f: File, line: u64, ignore: Ignore) {
+    f.ignores.push(ignore.clone())
+    if line < f.ignored.len() { f.ignored[line] = f.ignores.len().to_u32() - 1 }
+}
+
+pub fn File.mark_all(mut f: File, line: u64) { if line < f.ignored.len() { f.ignored[line] = 1 } }
+
+/// Reads the comments that switch rules off, line by line.
+pub fn File.read_notes(mut f: File, lines: u64, annotations: bool) {
+    f.ignored = Vec.filled<u32>(lines + 1, 0)
+    // 0 is "nothing ignored" and 1 is "everything ignored".
+    f.ignores.push(Ignore {})
+    f.ignores.push(Ignore { all: true })
+    let current = Ignore {}
+    let ignoring = false
+    let slot: u32 = 0
+    for i in 0..f.kinds.len() {
+        let kind = f.kinds[i]
+        let line = f.tokens[i].line.to_u64()
+        if kind == T_COMMENT || kind == T_DOC_COMMENT_STRING || kind == T_DOC_COMMENT_TAG {
+            let t = f.tokens[i]
+            let whole = f.data[t.start.to_u64()..t.end.to_u64()]
+            if is_note(whole) {
+                let text = comment_text(whole).to_vec()
+                if find_in(text, "@codingStandards") is .Some(_) {
+                    let own = f.starts_its_line(i)
+                    if !ignoring && find_in(text, "@codingStandardsIgnoreStart") is .Some(_) {
+                        ignoring = true
+                        current = Ignore { all: true }
+                        if own { f.mark_all(line) }
+                    } else if ignoring && find_in(text, "@codingStandardsIgnoreEnd") is .Some(_) {
+                        if own { f.mark_all(line) } else { f.mark(line, current) }
+                        ignoring = false
+                    } else if !ignoring && find_in(text, "@codingStandardsIgnoreLine") is .Some(_) {
+                        f.mark_all(line)
+                        if own { f.mark_all(line + 1) }
+                    }
+                } else {
+                    f.read_note(i, text, mut current, mut ignoring)
+                }
+                slot = 0
+            }
+        }
+        if ignoring && f.ignored[line] == 0 {
+            if slot == 0 {
+                f.ignores.push(current.clone())
+                slot = f.ignores.len().to_u32() - 1
+            }
+            f.ignored[line] = slot
+        }
+    }
+    if !annotations { f.ignored.clear() }
+}
+
+/// Whether only white space comes before token `i` on its line.
+pub fn File.starts_its_line(f: File, i: u64) -> bool {
+    let x = i
+    while x > 0 {
+        x -= 1
+        if f.kinds[x] != T_WHITESPACE { return f.tokens[x].line != f.tokens[i].line }
+    }
+    i > 0
+}
+
+pub fn File.is_space(f: File, i: u64) -> bool {
+    let k = f.kinds[i]
+    k == T_WHITESPACE || k == T_DOC_COMMENT_WHITESPACE || (k == T_INLINE_HTML && f.blank_text(i))
+}
+
+pub fn File.blank_text(f: File, i: u64) -> bool {
+    for c in f.text(i.to_i64()) { if !is_space(c) && c != 0 && c != 0x0B { return false } }
+    true
+}
+
+/// What else is on the line of token `i`: any other token, and any other code.
+pub fn File.neighbours(f: File, i: u64) -> (bool, bool) {
+    if i == 0 { return (false, false) }
+    let tokens = false
+    let line = f.tokens[i].line
+    let x = i - 1
+    while x > 0 && f.tokens[x].line == line {
+        if !f.is_space(x) {
+            tokens = true
+            if f.kinds[x] != T_OPEN_TAG && f.kinds[x] != T_DOC_COMMENT_STAR { return (true, true) }
+        }
+        x -= 1
+    }
+    let y = i
+    while y < f.kinds.len() {
+        if y != i && !f.is_space(y) {
+            tokens = true
+            if f.kinds[y] != T_CLOSE_TAG { return (true, true) }
+        }
+        if KNOWN_LENGTHS[f.kinds[y].to_u64()] == 0 && scan(f.text(y.to_i64()), f.eol).eol { break }
+        y += 1
+    }
+    (tokens, false)
+}
+
+/// The codes in a comma-separated list.
+priv fn code_list(b: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in text_of(b).split(",") {
+        let c = p.trim()
+        if !out.contains(c) { out.push(c) }
+    }
+    out
+}
+
+/// The codes a `phpcs:disable` or `phpcs:enable` comment names.
+pub fn annotation_codes(b: [u8]) -> Vec<str> {
+    let t = comment_text(b)
+    if t.len > 0 && t[0] == '@' { t = t[1..t.len] }
+    t = t[0..(find_in(t, " --") ?? t.len)]
+    let from = if reads(t, 0, "phpcs:disable") { 14 } else { 13 }
+    if t.len <= from { [] } else { code_list(t[from..t.len]) }
+}
+
+pub fn File.read_note(mut f: File, i: u64, note: Vec<u8>, mut current: Ignore, mut ignoring: bool) {
+    let text = note.view_of()
+    if text[0] == '@' { text = text[1..] }
+    let stop = find_in(text, " --") ?? text.len
+    text = text[0..stop]
+    let line = f.tokens[i].line.to_u64()
+    let (tokens, code) = f.neighbours(i)
+    if reads(text, 0, "phpcs:set") {
+        if !tokens { f.mark_all(line) }
+        let parts = if text.len > 10 { text_of(text[10..]).split(" ") } else { [] }
+        if parts.len() >= 2 && parts[0].split(".").len() >= 3 {
+            let value = std.text.join(parts.view_of()[2..].to_vec(), " ")
+            f.settings.push(Setting { token: i.to_i64(), sniff: parts[0].clone(), property: parts[1].replace("[]", ""), value: trim_end(value) })
+        }
+        f.kinds[i] = T_PHPCS_SET
+    } else if reads(text, 0, "phpcs:ignorefile") {
+        f.kinds[i] = T_PHPCS_IGNORE_FILE
+    } else if reads(text, 0, "phpcs:disable") {
+        if !code { f.mark_all(line) }
+        if !ignoring {
+            current = Ignore {}
+            ignoring = true
+        }
+        if text.len <= 14 {
+            current = Ignore { all: true }
+        } else {
+            for c in code_list(text[14..]) {
+                current.except.retain { e => !under(e, c) }
+                if !current.codes.contains(c) { current.codes.push(c.clone()) }
+            }
+        }
+        f.kinds[i] = T_PHPCS_DISABLE
+    } else if reads(text, 0, "phpcs:enable") {
+        if ignoring {
+            if text.len <= 13 {
+                ignoring = false
+            } else {
+                let on = code_list(text[13..])
+                for c in on {
+                    if c == "" { current.all = false }
+                    current.codes.retain { e => !under(e, c) }
+                    current.except.retain { e => !under(e, c) }
+                }
+                if !current.all && current.codes.len() == 0 && current.except.len() == 0 {
+                    ignoring = false
+                } else {
+                    for c in on { if !current.except.contains(c) { current.except.push(c.clone()) } }
+                }
+            }
+            if !code { f.mark_all(line) } else if ignoring { f.mark(line, current) } else { f.ignored[line] = 0 }
+        }
+        f.kinds[i] = T_PHPCS_ENABLE
+    } else if reads(text, 0, "phpcs:ignore") {
+        let rules = Ignore {}
+        if text.len <= 13 { rules.all = true } else { rules.codes = code_list(text[13..]) }
+        if ignoring {
+            if current.all { rules.all = true }
+            for c in current.codes { if !rules.codes.contains(c) { rules.codes.push(c.clone()) } }
+            for c in current.except { rules.except.push(c.clone()) }
+        }
+        f.kinds[i] = T_PHPCS_IGNORE
+        if code { f.mark(line, rules) } else {
+            f.mark_all(line)
+            f.mark(line + 1, rules)
+        }
+    }
+}
+
+priv fn trim_end(s: str) -> str {
+    let b: [u8] = s
+    let e = b.len
+    while e > 0 && (b[e - 1] == ' ' || b[e - 1] == '*' || b[e - 1] == '/' || b[e - 1] == '\r' || b[e - 1] == '\n') { e -= 1 }
+    text_of(b[0..e])
+}
+
+/// Pairs parentheses, square brackets, braces and attributes.
+pub fn File.link_brackets(mut f: File) {
+    let open: Vec<u64> = []
+    let squares: Vec<u64> = []
+    let curlies: Vec<u64> = []
+    let owner: i32 = -1
+    for i in 0..f.kinds.len() {
+        let kind = f.kinds[i]
+        let at = i.to_i32()
+        if has(S_PARENTHESIS_OPENERS, kind) {
+            f.tokens[i].paren_owner = at
+            owner = at
+        } else if kind == T_OPEN_PARENTHESIS {
+            open.push(i)
+            f.tokens[i].paren_opener = at
+            if owner >= 0 {
+                f.tokens[owner.to_u64()].paren_opener = at
+                f.tokens[i].paren_owner = owner
+                owner = -1
+            }
+        } else if kind == T_CLOSE_PARENTHESIS {
+            if open.len() > 0 {
+                let o = open.pop() ?? 0
+                let own = f.tokens[o].paren_owner
+                if own >= 0 {
+                    f.tokens[own.to_u64()].paren_closer = at
+                    f.tokens[i].paren_owner = own
+                }
+                f.tokens[i].paren_opener = o.to_i32()
+                f.tokens[i].paren_closer = at
+                f.tokens[o].paren_closer = at
+            }
+        } else if kind == T_ATTRIBUTE {
+            open.push(i)
+            f.tokens[i].attribute_opener = at
+        } else if kind == T_ATTRIBUTE_END {
+            if open.len() > 0 {
+                let o = open.pop() ?? 0
+                if f.tokens[o].attribute_opener >= 0 {
+                    f.tokens[o].attribute_closer = at
+                    for x in (o + 1)..=i {
+                        if f.tokens[x].attribute_closer < 0 {
+                            f.tokens[x].attribute_opener = o.to_i32()
+                            f.tokens[x].attribute_closer = at
+                        }
+                    }
+                }
+            }
+        } else if kind == T_OPEN_SQUARE_BRACKET { squares.push(i) }
+        else if kind == T_OPEN_CURLY_BRACKET { curlies.push(i) }
+        else if kind == T_CLOSE_SQUARE_BRACKET {
+            if squares.len() > 0 { let o = squares.pop() ?? 0; f.pair(o, i) }
+        } else if kind == T_CLOSE_CURLY_BRACKET {
+            if curlies.len() > 0 { let o = curlies.pop() ?? 0; f.pair(o, i) }
+        }
+    }
+    for o in open {
+        f.tokens[o].paren_opener = -1
+        f.tokens[o].paren_owner = -1
+    }
+}
+
+pub fn File.pair(mut f: File, o: u64, c: u64) {
+    f.tokens[o].bracket_opener = o.to_i32()
+    f.tokens[o].bracket_closer = c.to_i32()
+    f.tokens[c].bracket_opener = o.to_i32()
+    f.tokens[c].bracket_closer = c.to_i32()
+}
+
+/// Notes which parentheses are around each token.
+pub fn File.link_nests(mut f: File) {
+    let now: i32 = -1
+    for i in 0..f.tokens.len() {
+        let at = i.to_i32()
+        let opens = f.tokens[i].paren_opener == at
+        if !opens && f.tokens[i].paren_closer == at && now >= 0 { now = f.nests[now.to_u64()].up }
+        f.tokens[i].nest = now
+        if opens && f.tokens[i].paren_closer >= 0 {
+            f.nests.push(Link { token: at, up: now, odd: false })
+            now = f.nests.len().to_i32() - 1
+        }
+    }
+}
+
+pub fn File.link_scopes(mut f: File) fails { TooDeep } {
+    let i: i64 = 0
+    while i < f.n {
+        let id = SCOPE_ID[f.kinds[i.to_u64()].to_u64()]
+        if id > 0 && f.scope_condition(i) < 0 {
+            let ignore: i64 = 0
+            i = f.scope(i, 1, mut ignore)?
+        }
+        i += 1
+    }
+}
+
+pub fn File.set_scope(mut f: File, i: i64, condition: i64, opener: i64, closer: i64) {
+    let x = i.to_u64()
+    f.tokens[x].scope_condition = condition.to_i32()
+    f.tokens[x].scope_opener = opener.to_i32()
+    f.tokens[x].scope_closer = closer.to_i32()
+}
+
+/// Finds the opener and closer of the scope whose keyword is at `me`, and of every scope inside
+/// it. Answers the token to go on after.
+pub fn File.scope(mut f: File, me: i64, depth: i64, mut ignore: i64) -> i64 fails { TooDeep } {
+    let mine = f.k(me)
+    let id = SCOPE_ID[mine.to_u64()].to_u64()
+    let ends = SCOPE_ENDS[id]
+    let starts = SCOPE_STARTS[id]
+    let shared = SCOPE_SHARED[id]
+    let start_line = f.line(me)
+    let before = ignore
+    let opener: i64 = if has(starts, mine) { me } else { -1 }
+    let i = me
+    while true {
+        i += 1
+        if i >= f.n { break }
+        let kind = f.kinds[i.to_u64()]
+        if opener < 0 {
+            if (mine == T_IF || mine == T_ELSE || mine == T_USE) && (kind == T_SEMICOLON || kind == T_CLOSE_TAG) { return i }
+            if ignore == 0 && kind == T_CLOSE_CURLY_BRACKET && has(ends, kind) { return i - 1 }
+        } else if has(ends, kind) && (shared || f.scope_opener(i) < 0) {
+            if ignore > 0 && kind == T_CLOSE_CURLY_BRACKET {
+                ignore -= 1
+                continue
+            }
+            if f.k(opener) != T_OPEN_CURLY_BRACKET || kind == T_CLOSE_CURLY_BRACKET {
+                let closer = i
+                let valid = true
+                let chained = (mine == T_IF || mine == T_ELSEIF) && (kind == T_ELSE || kind == T_ELSEIF)
+                if chained {
+                    i = f.scope(i, depth + 1, mut ignore)?
+                    let o = f.scope_opener(closer)
+                    valid = o >= 0 && f.k(o) == f.k(opener)
+                }
+                if !valid { continue }
+                f.set_scope(me, me, opener, closer)
+                f.set_scope(opener, me, opener, closer)
+                if !chained { f.set_scope(closer, me, opener, closer) }
+                if shared {
+                    ignore = before
+                    return opener
+                }
+                if closer == i && SCOPE_ID[kind.to_u64()] > 0 {
+                    f.tokens[closer.to_u64()].scope_condition = -1
+                    return i - 1
+                }
+                return i
+            }
+        }
+
+        let other = SCOPE_ID[kind.to_u64()].to_u64()
+        if other > 0 {
+            if opener < 0 {
+                if kind == T_USE || kind == T_NAMESPACE { continue }
+                if (kind == T_FUNCTION && mine != T_FUNCTION) || kind == T_CLASS {
+                    i = if f.scope_closer(i) >= 0 { f.scope_closer(i) } else { f.scope(i, depth + 1, mut ignore)? }
+                    continue
+                }
+                let branch = mine == T_IF || mine == T_ELSEIF || mine == T_ELSE
+                return if branch && (kind == T_ELSE || kind == T_ELSEIF) { i - 1 } else { me }
+            }
+            let is_shared = SCOPE_SHARED[other]
+            if f.scope_condition(i) >= 0 {
+                if !is_shared && f.scope_closer(i) >= 0 { i = f.scope_closer(i) }
+                continue
+            }
+            let curly = has(SCOPE_ENDS[other], T_CLOSE_CURLY_BRACKET)
+            let held = ignore
+            if curly { ignore = 0 }
+            if depth > 50 { fail TooDeep {} }
+            let deeper = if is_shared && has(SCOPE_WITH[other], mine) { depth } else { depth + 1 }
+            i = f.scope(i, deeper, mut ignore)?
+            if curly { ignore = held }
+        }
+
+        if has(starts, kind) && opener < 0 {
+            if kind == T_OPEN_CURLY_BRACKET {
+                if i < f.paren_closer(me) { ignore += 1 }
+                else {
+                    let x = f.code_before(i - 1)
+                    if x > 0 && f.is_in(x, S_BEFORE_OFFSET) { ignore += 1 }
+                }
+            }
+            if (ignore == 0 || kind != T_OPEN_CURLY_BRACKET) && f.nest(i) == f.nest(me) { opener = i }
+        } else if kind == T_SEMICOLON && opener < 0 && (f.paren_closer(me) < 0 || i > f.paren_closer(me)) {
+            return i - 1
+        } else if kind == T_OPEN_PARENTHESIS {
+            let owner = f.paren_owner(i)
+            if owner >= 0 && f.is_in(owner, S_SCOPE_OPENERS) && f.paren_closer(i) >= 0 {
+                start_line = f.line(f.paren_closer(i))
+            }
+        } else if kind == T_OPEN_CURLY_BRACKET && opener >= 0 {
+            ignore += 1
+        } else if kind == T_CLOSE_CURLY_BRACKET && ignore > 0 {
+            ignore -= 1
+        } else if opener < 0 {
+            if f.line(i) >= start_line + 30 && !f.blank(i - 1) && !SCOPE_STRICT[id] { return me }
+        } else if kind != T_BREAK && has(S_END_SCOPE_TOKENS, kind) && f.scope_condition(i) < 0 {
+            if ignore > 0 { ignore -= 1 } else {
+                f.set_scope(me, me, opener, i)
+                f.set_scope(opener, me, opener, i)
+                return i - 1
+            }
+        }
+    }
+    me
+}
+
+/// The chain `link` without the step for `token`.
+pub fn File.drop_cond(mut f: File, link: i32, token: i32) -> i32 {
+    if link < 0 { return -1 }
+    let l = f.conds[link.to_u64()]
+    if l.token == token { return l.up }
+    let up = f.drop_cond(l.up, token)
+    if up == l.up { return link }
+    f.conds.push(Link { up, ..l })
+    f.conds.len().to_i32() - 1
+}
+
+pub fn File.holds_cond(f: File, link: i32, token: i32) -> bool {
+    let c = link
+    while c >= 0 {
+        if f.conds[c.to_u64()].token == token { return true }
+        c = f.conds[c.to_u64()].up
+    }
+    false
+}
+
+/// Takes the scope `token` off the tokens in `from..=to`, one level each.
+pub fn File.outdent(mut f: File, from: i64, to: i64, token: i32) {
+    let old: i32 = -2
+    let new: i32 = -2
+    let x = from
+    while x <= to {
+        let c = f.tokens[x.to_u64()].cond
+        if c != old {
+            old = c
+            new = f.drop_cond(c, token)
+        }
+        f.tokens[x.to_u64()].cond = new
+        f.tokens[x.to_u64()].level -= 1
+        x += 1
+    }
+}
+
+/// Gives each token its nesting level and the chain of scopes around it.
+pub fn File.link_levels(mut f: File) {
+    let level: i32 = 0
+    let cond: i32 = -1
+    let last: i64 = -1
+    let openers: Vec<i64> = []
+    let i: i64 = 0
+    while i < f.n {
+        let x = i.to_u64()
+        f.tokens[x].level = level
+        f.tokens[x].cond = cond
+        let owner = f.scope_condition(i)
+        if owner >= 0 {
+            if f.scope_opener(i) == i {
+                if last >= 0 && f.scope_closer(last) == f.scope_closer(i) {
+                    let a = SCOPE_ID[f.k(owner).to_u64()].to_u64()
+                    let other = f.scope_condition(last)
+                    let b = SCOPE_ID[f.k(other).to_u64()].to_u64()
+                    if has(SCOPE_WITH[a], f.k(other)) && SCOPE_FIRST_END[a] == SCOPE_FIRST_END[b] {
+                        f.outdent(owner, i, other.to_i32())
+                        cond = f.drop_cond(cond, other.to_i32())
+                        openers.retain { o => o != last }
+                        level -= 1
+                    }
+                }
+                level += 1
+                if !f.holds_cond(cond, owner.to_i32()) {
+                    f.conds.push(Link { token: owner.to_i32(), up: cond, odd: false })
+                    cond = f.conds.len().to_i32() - 1
+                }
+                last = i
+                if !openers.contains(i) { openers.push(i) }
+            } else if last >= 0 && f.scope_closer(last) == i {
+                let y = openers.len()
+                let stack = openers.clone()
+                while y > 0 {
+                    y -= 1
+                    if f.scope_closer(stack[y]) != i { continue }
+                    let old_opener = openers.pop() ?? -1
+                    last = if openers.len() > 0 { openers[openers.len() - 1] } else { -1 }
+                    let old_kind = f.cond_kind(cond.to_i64())
+                    if cond >= 0 { cond = f.conds[cond.to_u64()].up }
+                    let kind = f.k(f.scope_condition(i))
+                    let id = SCOPE_ID[if old_kind == NOTHING { 0 } else { old_kind.to_u64() }].to_u64()
+                    if kind != old_kind && !has(SCOPE_WITH[id], kind) && old_opener >= 0 {
+                        f.outdent(old_opener + 1, i, f.scope_condition(old_opener).to_i32())
+                    }
+                    level -= 1
+                    f.tokens[x].level = level
+                    f.tokens[x].cond = cond
+                }
+            }
+        }
+        i += 1
+    }
+}

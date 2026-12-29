@@ -1,0 +1,167 @@
+/// The PSR1 rules, and the rules on names they bring along.
+namespace whiff
+
+priv const S_CLASSES: [u64; 4] = set_of([T_CLASS, T_INTERFACE, T_TRAIT, T_ENUM])
+priv const S_CLASSES_NAMESPACE: [u64; 4] = both(S_CLASSES, set_of([T_NAMESPACE]))
+
+pub fn class_per_file(f: File, i: i64, mut r: Report) -> i64 {
+    if f.scope_closer(i) < 0 { return ON }
+    let word = lower_text(f.text(i))
+    let next = f.next_in(S_CLASSES, f.scope_closer(i) + 1, f.n)
+    if next >= 0 { r.error(f, next, "MultipleClasses", "Each $word must be in a file by itself") }
+    if f.k(f.next_in(S_CLASSES_NAMESPACE, 0, f.n)) != T_NAMESPACE {
+        r.error(f, i, "MissingNamespace", "Each $word must be in a namespace of at least one level (a top-level vendor name)")
+    }
+    ON
+}
+
+@derive(Copy)
+priv struct Conflict { symbol: i64, effect: i64 }
+
+pub fn side_effects(f: File, mut r: Report) -> i64 {
+    let found = conflict(f, 0, f.n - 1)
+    if found.symbol >= 0 && found.effect >= 0 {
+        r.warn(f, 0, "FoundWithSymbols", "A file should declare new symbols (classes, functions, constants, etc.) and cause no other side effects, or it should execute logic with side effects, but should not do both. The first symbol is defined on line ${f.line(found.symbol)} and the first side effect is on line ${f.line(found.effect)}.")
+    }
+    f.n
+}
+
+/// Whether the `phpcs:disable` or `phpcs:enable` comment at `i` speaks of the side effects rule.
+priv fn File.names_side_effects(f: File, i: i64, or_all: bool) -> bool {
+    let codes = annotation_codes(f.text(i))
+    if codes.len() == 0 { return or_all }
+    for c in codes {
+        if c == "PSR1" || c == "PSR1.Files" || c == "PSR1.Files.SideEffects" || c == "PSR1.Files.SideEffects.FoundWithSymbols" { return true }
+    }
+    false
+}
+
+priv const S_NOT_EFFECTS: [u64; 4] = both(both(S_EMPTY_TOKENS, S_BOOLEAN_OPERATORS), both(S_METHOD_PREFIXES, set_of([T_OPEN_TAG, T_CLOSE_TAG, T_READONLY])))
+priv const S_NOT_CALLS: [u64; 4] = set_of([T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION])
+
+priv fn conflict(f: File, start: i64, end: i64) -> Conflict {
+    let out = Conflict { symbol: -1, effect: -1 }
+    let i = start
+    while i <= end {
+        let k = f.k(i)
+        if k == T_PHPCS_DISABLE && f.names_side_effects(i, true) {
+            while true {
+                i = f.next_kind(T_PHPCS_ENABLE, i + 1, f.n)
+                if i < 0 || f.names_side_effects(i, true) { break }
+            }
+            if i < 0 { break }
+            i += 1
+            continue
+        }
+        if has(S_NOT_EFFECTS, k) { i += 1; continue }
+        let t = f.text(i)
+        if t.len > 1 && t[0] == '#' && t[1] == '!' { i += 1; continue }
+        if k == T_NAMESPACE || k == T_USE || k == T_DECLARE || k == T_CONST {
+            if f.scope_opener(i) >= 0 {
+                i = f.scope_closer(i)
+                if f.k(i) == T_ENDDECLARE {
+                    let s = f.code_from(i + 1)
+                    if s >= 0 && f.k(s) == T_SEMICOLON { i = s }
+                }
+            } else {
+                let s = f.next_kind(T_SEMICOLON, i + 1, f.n)
+                if s >= 0 { i = s }
+            }
+            i += 1
+            continue
+        }
+        if k == T_ANON_CLASS { i = std.num.max(f.scope_closer(i), i) + 1; continue }
+        if k == T_ATTRIBUTE && f.attribute_closer(i) >= 0 { i = f.attribute_closer(i) + 1; continue }
+        if (has(S_CLASSES, k) || k == T_FUNCTION) && f.scope_closer(i) >= 0 {
+            if out.symbol < 0 { out.symbol = i }
+            i = f.scope_closer(i) + 1
+            continue
+        }
+        if k == T_STRING && f.is_ci(i, "define") && !f.is_in(f.code_before(i - 1), S_NOT_CALLS) {
+            if out.symbol < 0 { out.symbol = i }
+            let s = f.next_kind(T_SEMICOLON, i + 1, f.n)
+            if s >= 0 { i = s }
+            i += 1
+            continue
+        }
+        if k == T_STRING && f.is_ci(i, "defined") {
+            let open = f.code_from(i + 1)
+            if open >= 0 && f.k(open) == T_OPEN_PARENTHESIS && f.paren_closer(open) >= 0 && !f.is_in(f.code_before(i - 1), S_NOT_CALLS) {
+                i = f.paren_closer(open) + 1
+                continue
+            }
+        }
+        if k == T_IF || k == T_ELSE || k == T_ELSEIF {
+            if f.scope_opener(i) < 0 { i += 1; continue }
+            let inner = conflict(f, f.scope_opener(i) + 1, f.scope_closer(i) - 1)
+            if inner.symbol >= 0 {
+                if out.symbol < 0 { out.symbol = inner.symbol }
+                if inner.effect >= 0 { out.effect = inner.effect; break }
+            }
+            if out.effect < 0 { out.effect = inner.effect }
+            i = f.scope_closer(i) + 1
+            continue
+        }
+        if out.effect < 0 { out.effect = i }
+        if out.symbol >= 0 { break }
+        i += 1
+    }
+    out
+}
+
+/// Whether `b` is in camel caps: PascalCase when `class` is on.
+pub fn is_camel_caps(b: [u8], class: bool) -> bool {
+    if b.len == 0 { return false }
+    let first = b[0]
+    let upper = first >= 'A' && first <= 'Z'
+    if class && !upper { return false }
+    if !class && !(first >= 'a' && first <= 'z') && !(upper && b.len > 1 && b[1] >= 'A' && b[1] <= 'Z') { return false }
+    for c in b[1..b.len] {
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) { return false }
+    }
+    true
+}
+
+/// The name of the method declared at `i`; `.None` when it isn't directly in a class.
+pub fn File.method_name(f: File, i: i64) -> Option<str> {
+    if has(S_OO_SCOPE_TOKENS, f.inner_cond_kind(i)) { f.declared_name(i) } else { .None }
+}
+
+priv fn is_magic_method(name: str) -> bool {
+    match name {
+        "construct" | "destruct" | "call" | "callstatic" | "get" | "set" | "isset" | "unset" | "sleep" | "wakeup"
+        | "serialize" | "unserialize" | "tostring" | "invoke" | "set_state" | "clone" | "debuginfo"
+        | "dorequest" | "getcookies" | "getfunctions" | "getlastrequest" | "getlastrequestheaders" | "getlastresponse"
+        | "getlastresponseheaders" | "gettypes" | "setcookie" | "setlocation" | "setsoapheaders" | "soapcall" => true,
+        _ => false,
+    }
+}
+
+pub fn camel_caps_method(f: File, i: i64, mut r: Report) -> i64 {
+    if f.method_name(i) is .Some(name) {
+        let b: [u8] = name
+        if b.len > 2 && b[0] == '_' && b[1] == '_' && b[2] != '_' && is_magic_method(lower_text(b[2..b.len])) { return ON }
+        let s: u64 = 0
+        while s < b.len && b[s] == '_' { s += 1 }
+        if s < b.len && !is_camel_caps(b[s..b.len], false) {
+            let class = f.declared_name(f.inner_cond(i)) ?? "[Anonymous Class]"
+            r.error(f, i, "NotCamelCaps", "Method name \"$class::$name\" is not in camel caps format")
+        }
+    }
+    ON
+}
+
+pub fn valid_class_name(f: File, i: i64, mut r: Report) -> i64 {
+    let open = f.scope_opener(i)
+    if open < 0 {
+        r.warn(f, i, "MissingBrace", "Possible parse error: ${f.string(i)} missing opening or closing brace")
+        return ON
+    }
+    let start = f.next_not(S_EMPTY_TOKENS, i + 1, open)
+    let end = f.next_in(both(S_EMPTY_TOKENS, set_of([T_COLON])), start, open)
+    let name = if end < 0 { f.string(start) } else { f.join(start, end - start) }
+    if !is_camel_caps(trim_both(name), true) {
+        r.error(f, start, "NotCamelCaps", "${capital(f.string(i))} name \"$name\" is not in PascalCase format")
+    }
+    ON
+}

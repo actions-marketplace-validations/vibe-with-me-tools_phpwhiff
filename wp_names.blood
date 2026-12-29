@@ -1,0 +1,488 @@
+/// The WordPress rules about names. A port of WordPressCS (MIT licence).
+/// Copyright (c) 2009 John Godley and contributors
+namespace whiff
+
+// PrefixAllGlobals
+
+/// What the settings say names must start with, checked and in lower case.
+pub struct Prefixes {
+    pub given: Vec<str> = []
+    pub names: Vec<str> = []
+    /// Those for namespaces, and whether a separator may stand for a sign in them.
+    pub spaces: Vec<(str, bool)> = []
+}
+
+priv fn starts_as_is(name: str, prefix: str, signs: bool) -> bool {
+    let b = bytes_of(name)
+    let p = bytes_of(prefix)
+    if b.len < p.len { return false }
+    for n in 0..p.len {
+        if std.text.ascii_lower(b[n]) == std.text.ascii_lower(p[n]) { continue }
+        if !signs || b[n] != '\\' || has(S_WORD_BYTES, p[n]) { return false }
+    }
+    true
+}
+
+/// The letters and digits.
+const S_WORD_BYTES: [u64; 4] = [0x3ff000000000000, 0x7fffffe07fffffe, 0, 0]
+
+priv fn Prefixes.fits(x: Prefixes, name: str) -> bool {
+    for p in x.names { if starts_as_is(name, p, false) { return true } }
+    false
+}
+
+priv fn Prefixes.fits_variable(x: Prefixes, name: str) -> bool { is_superglobal(name) || on_list_as_is(name, W_WP_GLOBAL) || x.fits(name) }
+
+priv fn count_letters(s: str) -> u64 {
+    let n: u64 = 0
+    for c in bytes_of(s) { if c & 0xC0 != 0x80 { n += 1 } }
+    n
+}
+
+priv fn is_php_name(s: str) -> bool {
+    let b = bytes_of(s)
+    for n in 0..b.len {
+        let c = b[n]
+        let fine = std.text.is_ascii_alpha(c) || c == '_' || c >= 0x80 || (n > 0 && ((c >= '0' && c <= '9') || c == '\\'))
+        if !fine { return false }
+    }
+    b.len > 0
+}
+
+/// Reads the prefixes when they changed, and says what is wrong with them.
+priv fn read_prefixes(f: File, p: Props, mut r: Report) -> bool {
+    let given: Vec<str> = []
+    if p.config_prefixes != "" { for x in p.config_prefixes.split(",") { if x.trim().len() > 0 && x.trim() != "0" { given.push(x.trim().clone()) } } }
+    if given.len() == 0 { given = p.wp_prefixes.clone() }
+    if given == r.prefixes.given { return r.prefixes.names.len() > 0 }
+    let out = Prefixes { given: given.clone() }
+    for x in given {
+        let low = low_of(x)
+        if low == "wordpress" || low == "wp" || low == "_" || low == "php" {
+            r.error(f, 0, "ForbiddenPrefixPassed", "The \"$x\" prefix is not allowed.")
+            continue
+        }
+        if count_letters(x) < 4 {
+            r.error(f, 0, "ShortPrefixPassed", "The \"$x\" prefix is too short. Short prefixes are not unique enough and may cause name collisions with other code.")
+            continue
+        }
+        if !is_php_name(x) { r.warn(f, 0, "InvalidPrefixPassed", "The \"$x\" prefix is not a valid namespace/function/class/variable/constant prefix in PHP.") }
+        out.names.push(low.clone())
+        let signs = false
+        if !x.contains("\\") { for c in bytes_of(x) { if !has(S_WORD_BYTES, c) { signs = true } } }
+        out.spaces.push((low, signs))
+    }
+    r.prefixes = out
+    r.prefixes.names.len() > 0
+}
+
+priv fn unprefixed(f: File, i: i64, error: bool, code: str, what: str, name: str, mut r: Report) {
+    r.tell(f, i, error, code, "$what by a theme/plugin should start with the theme/plugin prefix. Found: \"$name\".")
+}
+
+const S_LIST_OPENERS: [u64; 4] = set_of([T_LIST, T_OPEN_SHORT_ARRAY])
+
+pub fn prefix_all_globals(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    if p.wp_prefixes.len() == 0 && p.config_prefixes == "" { return ON }
+    if !read_prefixes(f, p, mut r) { return ON }
+    let k = f.k(i)
+    if has(S_OO_SCOPE_TOKENS, k) && f.is_test_class(i, p, r) { return if f.scope_condition(i) == i && f.scope_closer(i) >= 0 { f.scope_closer(i) } else { ON } }
+    if k == T_ANON_CLASS { return ON }
+    if k == T_FN_ARROW {
+        if f.scope_closer(i) < 0 { return ON }
+        let closure = f.next_kind(T_CLOSURE, i + 1, f.scope_closer(i))
+        return if closure >= 0 { closure } else { f.scope_closer(i) }
+    }
+    if k == T_STRING { prefixed_call(f, i, mut r); return ON }
+    if k == T_DOLLAR { return variable_variable(f, i, mut r) }
+    if k == T_VARIABLE { prefixed_variable(f, i, false, mut r); return ON }
+    if has(S_LIST_OPENERS, k) {
+        if f.list_ends(i, false) is .Some((_, close)) {
+            for x in f.list_targets(i) { prefixed_variable(f, x, true, mut r) }
+            return close
+        }
+        return ON
+    }
+    if k == T_NAMESPACE {
+        let name = f.declared_namespace(i) ?? ""
+        if name == "" || name == "\\" { return ON }
+        for (x, signs) in r.prefixes.spaces { if starts_as_is(name, x, signs) { return ON } }
+        unprefixed(f, i, true, "NonPrefixedNamespaceFound", "Namespaces declared", name, mut r)
+        return ON
+    }
+    if f.namespace_at(i) != "" { return ON }
+    let name = ""
+    let what = "Unknown syntax used"
+    let code = "NonPrefixedSyntaxFound"
+    match k {
+        T_FUNCTION => {
+            if f.direct_scope(i, S_OO_SCOPE_TOKENS) >= 0 || f.is_deprecated(i) { return ON }
+            name = f.name_of(i)
+            if on_list(name, W_PHP_FUNCTION | W_PLUGGABLE) { return ON }
+            what = "Functions declared in the global namespace"
+            code = "NonPrefixedFunctionFound"
+        },
+        T_CLASS => {
+            name = f.name_of(i)
+            if on_list(name, W_PLUGGABLE_CLASS | W_PHP_CLASS) { return ON }
+            what = "Classes declared"
+            code = "NonPrefixedClassFound"
+        },
+        T_INTERFACE => {
+            name = f.name_of(i)
+            if on_list(name, W_PHP_INTERFACE) { return ON }
+            what = "Interfaces declared"
+            code = "NonPrefixedInterfaceFound"
+        },
+        T_TRAIT => { name = f.name_of(i); what = "Traits declared"; code = "NonPrefixedTraitFound" },
+        T_ENUM => { name = f.name_of(i); what = "Enums declared"; code = "NonPrefixedEnumFound" },
+        T_CONST => {
+            if f.is_class_constant(i) { return ON }
+            let at = f.next_local(S_EMPTY_TOKENS, i + 1, f.n, true)
+            if at < 0 { return ON }
+            name = f.string(at)
+            if on_list_as_is(name, W_PHP_CONSTANT | W_CORE_CONSTANT) { return ON }
+            what = "Global constants defined"
+            code = "NonPrefixedConstantFound"
+        },
+        _ => {},
+    }
+    if name == "" || name == "0" || r.prefixes.fits(name) { return ON }
+    unprefixed(f, i, true, code, what, name, mut r)
+    ON
+}
+
+priv fn variable_variable(f: File, i: i64, mut r: Report) -> i64 {
+    let next = f.next_local(S_EMPTY_TOKENS, i + 1, f.n, true)
+    if next < 0 || (f.k(next) != T_OPEN_CURLY_BRACKET && f.k(next) != T_VARIABLE) { return ON }
+    if f.k(next) == T_OPEN_CURLY_BRACKET && f.bracket_closer(next) >= 0 { next = f.bracket_closer(next) }
+    let sign = f.next_local(S_EMPTY_TOKENS, next + 1, f.n, true)
+    while sign >= 0 && f.k(sign) == T_OPEN_SQUARE_BRACKET && f.bracket_closer(sign) >= 0 { sign = f.next_local(S_EMPTY_TOKENS, f.bracket_closer(sign) + 1, f.n, true) }
+    if sign < 0 || !f.is_in(sign, S_ASSIGNMENT_TOKENS) { return ON }
+    let what = "Global variables defined"
+    let function = f.last_condition_in(i, S_ANY_FUNCTION)
+    if function >= 0 {
+        if f.prev_kind(T_GLOBAL, i - 1, f.scope_opener(function)) < 0 { return ON }
+        what = "Variable variable which could potentially override an imported global variable detected. $what"
+    }
+    unprefixed(f, i, false, "NonPrefixedVariableFound", what, f.join(i, next - i + 1), mut r)
+    next + 1
+}
+
+/// The part of a text before its first variable.
+priv fn before_embed(s: str) -> str {
+    let b = bytes_of(s)
+    let e: u64 = 0
+    while e < b.len && b[e] != '$' { e += 1 }
+    while e > 0 && b[e - 1] == '{' { e -= 1 }
+    text_of(b[0..e])
+}
+
+priv fn prefixed_variable(f: File, i: i64, in_list: bool, mut r: Report) {
+    if !in_list && !f.is_assigned(i, true) && f.foreach_part(i) != Part.After { return }
+    let at = i
+    let error = true
+    let text = f.string(i)
+    let name = if text.len() > 0 { text_of(bytes_of(text)[1..text.len()]) } else { "" }
+    if name != "GLOBALS" {
+        if r.prefixes.fits_variable(name) { return }
+        if !in_list && (f.last_owner(i, S_ANY_FUNCTION) >= 0 || f.is_property(i)) { return }
+        let function = f.last_condition_in(i, S_ANY_FUNCTION)
+        if function >= 0 {
+            let from = f.prev_kind(T_GLOBAL, i - 1, f.scope_opener(function))
+            if from < 0 || f.last_condition_in(from, S_ANY_FUNCTION) != function { return }
+            let end = f.next_in(set_of([T_SEMICOLON, T_CLOSE_TAG]), from + 1, f.n)
+            if end < 0 { return }
+            let x = f.next_kind(T_VARIABLE, from + 1, end)
+            while x >= 0 && !same(f.text(x), text) { x = f.next_kind(T_VARIABLE, x + 1, end) }
+            if x < 0 { return }
+        }
+    } else {
+        let open = f.next_local(S_EMPTY_TOKENS, i + 1, f.n, true)
+        if open < 0 || f.k(open) != T_OPEN_SQUARE_BRACKET { return }
+        at = f.next_local(S_EMPTY_TOKENS, open + 1, f.n, true)
+        if at < 0 { return }
+        name = unquoted(f.string(at))
+        if !f.is_in(at, S_STRING_TOKENS) { error = false }
+        else if r.prefixes.fits_variable(name) { return }
+        else if f.k(at) == T_DOUBLE_QUOTED_STRING {
+            let first = before_embed(name)
+            if first == "" { error = false } else if r.prefixes.fits_variable(first) { return }
+        }
+    }
+    unprefixed(f, at, error, "NonPrefixedVariableFound", "Global variables defined", "$$$name", mut r)
+}
+
+priv fn prefixed_call(f: File, i: i64, mut r: Report) {
+    let define = f.is_ci(i, "define")
+    if !define && r.lists_at(f, i) & W_HOOK == 0 { return }
+    if f.global_call(i) < 0 { return }
+    let a = f.arg(f.args_of(i, 0), 1, if define { "constant_name" } else { "hook_name" }) ?? return
+    let name = f.plain(a)
+    if define && on_list_as_is(name, W_CORE_CONSTANT) { return }
+    if !define && (name == "widget_title" || name == "add_meta_boxes") { return }
+    if r.prefixes.fits(name) { return }
+    let first = f.first_of(a)
+    if first < 0 { return }
+    let error = true
+    if !f.is_in(first, S_STRING_TOKENS) { error = false } else {
+        let start = unquoted(f.string(first))
+        if r.prefixes.fits(start) { return }
+        if f.k(first) == T_DOUBLE_QUOTED_STRING {
+            let plain = before_embed(start)
+            if plain == "" { error = false } else if r.prefixes.fits(plain) { return }
+        }
+    }
+    if define {
+        if on_list_as_is(name, W_PHP_CONSTANT) || name.contains("\\") { return }
+        unprefixed(f, first, error, if error { "NonPrefixedConstantFound" } else { "VariableConstantNameFound" }, "Global constants defined", name, mut r)
+    } else {
+        unprefixed(f, first, error, if error { "NonPrefixedHooknameFound" } else { "DynamicHooknameFound" }, "Hook names invoked", name, mut r)
+    }
+}
+
+// Functions, variables and hooks
+
+priv fn has_double_underscore(name: str) -> bool { let b = bytes_of(name); b.len > 2 && b[0] == '_' && b[1] == '_' && b[2] != '_' }
+
+pub fn valid_function_name(f: File, i: i64, mut r: Report) -> i64 {
+    let name = f.name_of(i)
+    if name == "" || name == "0" || f.is_deprecated(i) { return ON }
+    let only_underscores = true
+    for c in bytes_of(name) { if c != '_' { only_underscores = false } }
+    if only_underscores { return ON }
+    let low = low_of(name)
+    let better = snake_case(name)
+    let class = f.direct_scope(i, S_OO_SCOPE_TOKENS)
+    if class < 0 {
+        if low == "__autoload" { return ON }
+        if has_double_underscore(name) { r.error(f, i, "FunctionDoubleUnderscore", "Function name \"$name\" is invalid; only PHP magic methods should be prefixed with a double underscore") }
+        if better != name { r.error(f, i, "FunctionNameInvalid", "Function name \"$name\" is not in snake case format, try \"$better\"") }
+        return ON
+    }
+    let class_name = "[Anonymous Class]"
+    if f.k(class) != T_ANON_CLASS {
+        class_name = f.name_of(class)
+        if low == low_of(class_name) || low == "_${low_of(class_name)}" { return ON }
+    }
+    if low == "__construct" || low == "__invoke" || is_one_of(low, MAGIC_METHODS) { return ON }
+    if f.k(class) != T_TRAIT && ((f.k(class) != T_ENUM && f.parents(class, T_EXTENDS).len() > 0) || (f.k(class) != T_INTERFACE && f.parents(class, T_IMPLEMENTS).len() > 0)) { return ON }
+    if has_double_underscore(name) { r.error(f, i, "MethodDoubleUnderscore", "Method name \"$class_name::$name\" is invalid; only PHP magic methods should be prefixed with a double underscore") }
+    if better != name { r.error(f, i, "MethodNameInvalid", "Method name \"$name\" in class $class_name is not in snake case format, try \"$better\"") }
+    ON
+}
+
+pub fn valid_variable_name(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    if f.k(i) != T_VARIABLE {
+        // The original looks at a text once for every class around it.
+        let times: u64 = 0
+        let c = f.cond(i)
+        while c >= 0 { if has(S_OO_SCOPE_TOKENS, f.cond_kind(c)) { times += 1 }; c = f.cond_up(c) }
+        if !holds(f.text(i), '$') { return ON }
+        for _ in 0..std.num.max(times, 1) { names_in_text(f, i, mut r) }
+        return ON
+    }
+    let name = text_of(f.text(i)[1..f.text(i).len])
+    if f.is_member(i) {
+        if !f.is_property(i) || is_mixed_member(name, p) { return ON }
+        let better = snake_case(name)
+        if better != name { r.error(f, i, "PropertyNotSnakeCase", "Member variable \"$$$name\" is not in valid snake_case format, try \"$$$better\"") }
+        return ON
+    }
+    if is_reserved_variable(name) || on_list_as_is(name, W_MIXED_CASE) { return ON }
+    let arrow = f.code_from(i + 1)
+    if f.k(arrow) == T_OBJECT_OPERATOR || f.k(arrow) == T_NULLSAFE_OBJECT_OPERATOR {
+        let member = f.code_from(arrow + 1)
+        if f.k(member) == T_STRING && f.k(f.code_from(member + 1)) != T_OPEN_PARENTHESIS {
+            let word = f.string(member)
+            if is_mixed_member(word, p) { return ON }
+            let better = snake_case(word)
+            if better != word { r.error(f, member, "UsedPropertyNotSnakeCase", "Object property \"$$$word\" is not in valid snake_case format, try \"$$$better\"") }
+        }
+    }
+    let better = snake_case(name)
+    if better == name { return ON }
+    if !f.after_object(i) { r.error(f, i, "VariableNotSnakeCase", "Variable \"$$$name\" is not in valid snake_case format, try \"$$$better\"") }
+    else if !is_mixed_member(name, p) { r.error(f, i, "UsedPropertyNotSnakeCase", "Object property \"$$$name\" is not in valid snake_case format, try \"$$$better\"") }
+    ON
+}
+
+priv fn is_mixed_member(name: str, p: Props) -> bool { on_list_as_is(name, W_MIXED_CASE_MEMBER) || p.wp_properties.contains(name) }
+
+/// The names of the variables in a text: `$name` and `${name}`.
+pub fn variables_in(s: str) -> Vec<str> {
+    let b = bytes_of(s)
+    let out: Vec<str> = []
+    let n: u64 = 0
+    while n < b.len {
+        if b[n] != '$' { n += 1; continue }
+        n += 1
+        let braced = n < b.len && b[n] == '{'
+        let from = if braced { n + 1 } else { n }
+        let end = from
+        while end < b.len && (std.text.is_ascii_alpha(b[end]) || b[end] == '_' || b[end] >= 0x80 || (end > from && b[end] >= '0' && b[end] <= '9')) { end += 1 }
+        if end == from || (braced && (end == b.len || b[end] != '}')) { continue }
+        out.push(text_of(b[from..end]))
+        n = end
+    }
+    out
+}
+
+priv fn names_in_text(f: File, i: i64, mut r: Report) {
+    for x in split_embeds(f.string(i)).0 {
+        for name in variables_in(x.text) {
+            if is_reserved_variable(name) || on_list_as_is(name, W_MIXED_CASE) { continue }
+            let better = snake_case(name)
+            if better != name { r.error(f, i, "InterpolatedVariableNotSnakeCase", "Variable \"$$$name\" is not in valid snake_case format, try \"$$$better\"") }
+        }
+    }
+}
+
+/// Lower case, or underscores for what isn't part of a word, or both; what a text embeds stays.
+priv fn hook_text(s: str, embeds: bool, lower: bool, words: bool, keep: str) -> str {
+    let found: Vec<Embed> = []
+    let plain = s.clone()
+    if embeds { let parts = split_embeds(s); found = parts.0; plain = parts.1 }
+    let out = std.bytes.Bytes.new()
+    for c in bytes_of(plain) {
+        let x = if lower { std.text.ascii_lower(c) } else { c }
+        if words && x != '_' && !has(S_WORD_BYTES, x) && !holds(bytes_of(keep), x) { x = '_' }
+        out.push_byte(x)
+    }
+    let done = text_of(out.view_of())
+    for e in found {
+        let at = std.num.min(e.at, done.len())
+        done = "${text_of(bytes_of(done)[0..at])}${e.text}${text_of(bytes_of(done)[at..done.len()])}"
+    }
+    done
+}
+
+pub fn valid_hook_name(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    if r.lists_at(f, i) & W_HOOK == 0 || f.global_call(i) < 0 { return ON }
+    let a = f.arg(f.args_of(i, 0), 1, "hook_name") ?? return ON
+    let found = ""
+    let wanted = ""
+    let upper = false
+    let signs = false
+    let last: i64 = -1
+    let x = a.start
+    while x <= a.end {
+        let k = f.k(x)
+        if has(S_COMMENT_TOKENS, k) { x += 1; continue }
+        let text = f.string(x)
+        let better = text.clone()
+        let at = x
+        if k == T_VARIABLE {
+            while at <= a.end {
+                let open = f.code_from(at + 1)
+                if open < 0 || f.k(open) != T_OPEN_SQUARE_BRACKET || f.bracket_closer(open) < 0 { break }
+                at = f.bracket_closer(open)
+            }
+        } else if k == T_OPEN_PARENTHESIS && last >= 0 && (f.k(last) == T_STRING || f.k(last) == T_VARIABLE) && f.paren_closer(x) >= 0 { at = f.paren_closer(x) }
+        else if has(S_STRING_TOKENS, k) {
+            let s = unquoted(text)
+            let double = k == T_DOUBLE_QUOTED_STRING
+            let full = hook_text(s, double, true, true, p.wp_hook_delimiters)
+            if full != s {
+                better = if double { "\"$full\"" } else { "'$full'" }
+                if hook_text(s, double, true, false, "") != s { upper = true }
+                if hook_text(s, double, false, true, p.wp_hook_delimiters) != s { signs = true }
+            }
+        }
+        found.push(text)
+        wanted.push(better)
+        last = at
+        x = at + 1
+    }
+    let first = f.first_of(a)
+    let texts = "Expected: ${text_of(trim_both(bytes_of(wanted)))}, but found: ${text_of(trim_both(bytes_of(found)))}."
+    if upper { r.error(f, first, "NotLowercase", "Hook names should be lowercase. $texts") }
+    if signs { r.warn(f, first, "UseUnderscores", "Words in hook names should be separated using underscores. $texts") }
+    ON
+}
+
+const S_POST_TYPE_PARTS: [u64; 4] = both(both(S_TEXT_STRING_TOKENS, S_HEREDOC_TOKENS), S_EMPTY_TOKENS)
+pub const S_TEXT_STARTS: [u64; 4] = set_of([T_START_HEREDOC, T_START_NOWDOC, T_CONSTANT_ENCAPSED_STRING, T_DOUBLE_QUOTED_STRING])
+
+pub fn valid_post_type(f: File, i: i64, mut r: Report) -> i64 {
+    if !f.is_ci(i, "register_post_type") || f.global_call(i) < 0 { return ON }
+    let args = f.args_of(i, 0)
+    if args.len() == 0 { return ON }
+    let empty = "register_post_type() called without a post type slug. The slug must be a non-empty string."
+    let Some(a) = f.arg(args, 1, "post_type") else { r.error(f, i, "Empty", empty); return ON }
+    if f.args_text(a, true) == "" { r.error(f, a.start, "Empty", empty); return ON }
+    let start = f.next_in(S_TEXT_STARTS, a.start, a.end + 1)
+    let at = f.next_in(S_TEXT_STRING_TOKENS, a.start, a.end + 1)
+    if at < 0 || f.next_not(S_POST_TYPE_PARTS, a.start, a.end + 1) >= 0 {
+        r.minor(f, i, "NotStringLiteral", "The post type slug is not a string literal. It is not possible to automatically determine the validity of this slug. Found: ${f.args_text(a, true)}.")
+        return ON
+    }
+    let slug = unquoted(f.whole_string(start))
+    if f.is_in(start, S_HEREDOC_TOKENS) { slug = text_of(trim_start(bytes_of(slug))) }
+    let shown = slug.clone()
+    if f.k(at) == T_DOUBLE_QUOTED_STRING || (f.k(at) == T_HEREDOC && holds(f.text(at), '$')) {
+        r.warn(f, at, "PartiallyDynamic", "The post type slug may, or may not, get too long with dynamic contents and could contain invalid characters. Found: \"$shown\".")
+        slug = split_embeds(slug).1
+    }
+    let b = bytes_of(slug)
+    let end = if b.len > 1 && b[b.len - 1] == '\n' { b.len - 1 } else { b.len }
+    let fine = end > 0
+    for c in b[0..end] { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') { fine = false } }
+    if !fine { r.error(f, at, "InvalidCharacters", "register_post_type() called with invalid post type \"$shown\". Post type contains invalid characters. Only lowercase alphanumeric characters, dashes, and underscores are allowed.") }
+    if on_list_as_is(slug, W_RESERVED_TYPE) { r.error(f, at, "Reserved", "register_post_type() called with reserved post type \"$shown\". Reserved post types should not be used as they interfere with the functioning of WordPress itself.") }
+    else if low_of(slug).starts_with("wp_") { r.error(f, at, "ReservedPrefix", "The post type passed to register_post_type() uses a prefix reserved for WordPress itself. Found: \"$shown\".") }
+    if b.len > 20 { r.error(f, at, "TooLong", "A post type slug must not exceed 20 characters. Found: \"$slug\" (${b.len} characters).") }
+    ON
+}
+
+// Files
+
+const PLAIN_NAMES: [str; 5] = ["class.wp-dependencies.php", "class.wp-scripts.php", "class.wp-styles.php", "functions.wp-scripts.php", "functions.wp-styles.php"]
+const THEME_NAMES: str = r"^(?:(?:archive|category|content|embed|page|single|tag|taxonomy)-[^\.]+|(?:application|audio|example|image|message|model|multipart|text|video)(?:_[^\.]+)?)\.(?:php|inc)$"
+
+/// Whether the `phpcs:disable` or `phpcs:enable` comment at `i` speaks of the file name rule.
+priv fn File.names_file_name(f: File, i: i64) -> bool {
+    let codes = annotation_codes(f.text(i))
+    codes.len() == 0 || codes.contains("WordPress") || codes.contains("WordPress.Files") || codes.contains("WordPress.Files.FileName")
+}
+
+pub fn file_name(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    if f.path == "STDIN" { return f.n }
+    let class = f.next_kind(T_CLASS, i, f.n)
+    if class >= 0 && f.is_test_class(class, p, r) { return f.n }
+    let x = f.next_kind(T_PHPCS_DISABLE, 0, f.n)
+    while x >= 0 {
+        if f.names_file_name(x) {
+            while true {
+                x = f.next_kind(T_PHPCS_ENABLE, x + 1, f.n)
+                if x < 0 { return f.n }
+                if f.names_file_name(x) { break }
+            }
+        }
+        x = f.next_kind(T_PHPCS_DISABLE, x + 1, f.n)
+    }
+    let path = f.path.replace("\\", "/")
+    let file = if last_of(path, "/") is .Some(at) { text_of(bytes_of(path)[at + 1..path.len()]) } else { path.clone() }
+    let dot = last_of(file, ".") ?? file.len()
+    let ending = text_of(bytes_of(file)[dot..file.len()])
+    let out = std.bytes.Bytes.new()
+    for c in bytes_of(file)[0..dot] { out.push_byte(if c > ' ' && c < 0x7F && !has(S_WORD_BYTES, c) { '-' } else { std.text.ascii_lower(c) }) }
+    let wanted = "${text_of(out.view_of())}$ending"
+    if file != wanted && !is_one_of(file, PLAIN_NAMES) && !(p.wp_is_theme && finds(rx(THEME_NAMES, false), file)) {
+        r.error(f, 0, "NotHyphenatedLowercase", "Filenames should be all lowercase with hyphens as word separators. Expected $wanted, but found $file.")
+    }
+    if p.wp_strict_class_files && class >= 0 {
+        let named = "class-${low_of(f.name_of(class).replace("_", "-"))}$ending"
+        if file != named { r.error(f, 0, "InvalidClassFileName", "Class file names should be based on the class name with \"class-\" prepended. Expected $named, but found $file.") }
+    }
+    if class < 0 && path.contains("/wp-includes/") {
+        let tag = f.next_kind(T_DOC_COMMENT_TAG, i, f.n)
+        while tag >= 0 && !f.is(tag, "@subpackage") { tag = f.next_kind(T_DOC_COMMENT_TAG, tag + 1, f.n) }
+        let text = if tag < 0 { -1 } else { f.next_kind(T_DOC_COMMENT_STRING, tag, f.n) }
+        if text >= 0 && same(trim_both(f.text(text)), "Template") && f.line(text) == f.line(tag) && !file.ends_with("-template.php") {
+            let head = text_of(bytes_of(file)[0..std.num.max(file.len(), 4) - 4])
+            r.error(f, 0, "InvalidTemplateTagFileName", "Files containing template tags should have \"-template\" appended to the end of the file name. Expected $head-template.php, but found $file.")
+        }
+    }
+    f.n
+}

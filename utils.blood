@@ -1,0 +1,680 @@
+/// Helpers for the rules of PHPCSExtra and of the WordPress standards: the arguments of a call, the
+/// items of an array, namespaces, `use` statements and the like.
+///
+/// Ported from PHPCSUtils 1.2.4, (c) 2019-2020 PHPCSUtils Contributors.
+/// SPDX-License-Identifier: LGPL-3.0-or-later
+namespace whiff
+
+pub const S_NAMESPACED: [u64; 4] = set_of([T_NS_SEPARATOR, T_NAMESPACE, T_STRING])
+pub const S_CLASS_WORDS_OF: [u64; 4] = set_of([T_PARENT, T_SELF, T_STATIC])
+pub const S_CLOSED_SCOPES: [u64; 4] = both(S_OO_SCOPE_TOKENS, set_of([T_FUNCTION, T_CLOSURE]))
+pub const S_OBJECT_OPERATORS: [u64; 4] = set_of([T_DOUBLE_COLON, T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR])
+pub const S_CALLED: [u64; 4] = set_of([T_STRING, T_VARIABLE, T_ANON_CLASS, T_PARENT, T_SELF, T_STATIC, T_EXIT])
+pub const S_TERNARY: [u64; 4] = set_of([T_INLINE_THEN, T_INLINE_ELSE])
+pub const S_STEPS: [u64; 4] = set_of([T_INC, T_DEC])
+
+// Brackets
+
+@derive(Copy, Eq)
+pub enum Square { Array, List, Index }
+
+const S_SQUARES: [u64; 4] = set_of([T_OPEN_SHORT_ARRAY, T_OPEN_SQUARE_BRACKET])
+
+/// What the square brackets of `i` hold; they may open or close there.
+pub fn File.square(f: File, i: i64) -> Square {
+    if !f.has_token(i) || (f.k(i) != T_OPEN_SHORT_ARRAY && f.k(i) != T_CLOSE_SHORT_ARRAY) { return .Index }
+    let open = f.bracket_opener(i)
+    let close = f.bracket_closer(i)
+    if open < 0 || close < 0 || open == close || f.k(open) == T_OPEN_SQUARE_BRACKET { return .Index }
+    let after = f.code_from(close + 1)
+    if after < 0 { return .Array }
+    if f.k(after) == T_EQUAL { return .List }
+    if f.in_attribute(open) { return .Array }
+    let place = f.foreach_part(open)
+    if place == Part.Before && f.k(after) == T_AS { return .Array }
+    if place == Part.After && f.k(after) == T_CLOSE_PARENTHESIS && f.k(f.owner_of(after)) == T_FOREACH && f.owner_of(after) >= 0 { return .List }
+    let before = f.code_before(open - 1)
+    let head = f.k(before)
+    let tail = f.k(after)
+    if !has(S_SQUARES, head) && head != T_COMMA && head != T_DOUBLE_ARROW { return .Array }
+    if tail != T_COMMA && tail != T_CLOSE_SHORT_ARRAY && tail != T_CLOSE_SQUARE_BRACKET { return .Array }
+    if has(S_SQUARES, head) { return f.square(before) }
+    let next = if tail == T_COMMA { f.code_from(after + 1) } else { after }
+    if f.k(next) == T_CLOSE_SHORT_ARRAY || f.k(next) == T_CLOSE_SQUARE_BRACKET { return f.square(next) }
+    f.square_by_items(open, 0) ?? f.square_by_context(open, close)
+}
+
+/// The first items of the brackets tell a list from an array, unless they are all variables.
+priv fn File.square_by_items(f: File, open: i64, depth: i64) -> Option<Square> {
+    let skip = both(S_EMPTY_TOKENS, set_of([T_BITWISE_AND]))
+    for item in f.args_of(open, 5) {
+        if f.args_text(item, true) == "" { return .Some(.List) }
+        let arrow = f.double_arrow(item.start, item.end)
+        let first = f.next_not(skip, if arrow < 0 { item.start } else { arrow + 1 }, item.end + 1)
+        let k = f.k(first)
+        if has(S_NAMESPACED, k) || has(S_CLASS_WORDS_OF, k) {
+            let next = f.next_not(both(S_NAMESPACED, S_CLASS_WORDS_OF), first + 1, f.n)
+            if f.k(next) != T_DOUBLE_COLON || f.k(f.code_from(next + 1)) != T_VARIABLE { return .Some(.Array) }
+            continue
+        }
+        if k != T_VARIABLE && !has(S_SQUARES, k) { return .Some(.Array) }
+        if has(S_SQUARES, k) {
+            let last = f.prev_not(S_EMPTY_TOKENS, item.end, item.start)
+            if f.bracket_closer(first) >= 0 && f.bracket_closer(first) != last { return .Some(.Array) }
+            if depth < 3 { if f.square_by_items(first, depth + 1) is .Some(s) { return .Some(s) } }
+        }
+    }
+    .None
+}
+
+priv fn File.square_by_context(f: File, open: i64, close: i64) -> Square {
+    let x = open - 1
+    while x >= 0 {
+        let k = f.k(x)
+        if k == T_DOC_COMMENT_CLOSE_TAG { x = f.prev_kind(T_DOC_COMMENT_OPEN_TAG, x, 0) - 1; continue }
+        if f.blank(x) { x -= 1; continue }
+        if k == T_OPEN_TAG || k == T_OPEN_TAG_WITH_ECHO || k == T_SEMICOLON { return .Array }
+        if f.scope_opener(x) >= 0 && f.scope_closer(x) >= 0 {
+            if x == f.scope_opener(x) && f.scope_closer(x) > close { return .Array }
+            x = (if x == f.scope_closer(x) && f.scope_condition(x) >= 0 { f.scope_condition(x) } else { f.scope_opener(x) }) - 1
+            continue
+        }
+        if f.paren_opener(x) >= 0 && f.paren_closer(x) >= 0 {
+            if x == f.paren_opener(x) && f.paren_closer(x) > close { return if f.k(f.code_before(x - 1)) == T_LIST { .List } else { .Array } }
+            x = (if x == f.paren_closer(x) && f.paren_owner(x) >= 0 { f.paren_owner(x) } else { f.paren_opener(x) }) - 1
+            continue
+        }
+        if f.attribute_closer(x) == x && f.attribute_opener(x) >= 0 { x = f.attribute_opener(x) - 1; continue }
+        if f.bracket_closer(x) == x && f.bracket_opener(x) >= 0 { x = f.bracket_opener(x) - 1; continue }
+        if has(S_SQUARES, k) {
+            if f.bracket_closer(x) < 0 || k == T_OPEN_SQUARE_BRACKET { return .Array }
+            if f.bracket_closer(x) > close { return f.square(x) }
+        }
+        x -= 1
+    }
+    .Array
+}
+
+pub fn File.is_array(f: File, i: i64) -> bool { f.square(i) == Square.Array }
+
+/// The brackets of the array that starts at `i`, in either syntax.
+pub fn File.array_ends(f: File, i: i64) -> Option<(i64, i64)> {
+    if f.k(i) == T_ARRAY {
+        let open = f.paren_opener(i)
+        if open >= 0 && f.paren_closer(open) >= 0 { return .Some((open, f.paren_closer(open))) }
+        return .None
+    }
+    if f.k(i) == T_OPEN_SHORT_ARRAY && f.is_array(i) { .Some((i, f.bracket_closer(i))) } else { .None }
+}
+
+/// The brackets of the list that starts at `i`, in either syntax.
+pub fn File.list_ends(f: File, i: i64, sure: bool) -> Option<(i64, i64)> {
+    if f.k(i) == T_LIST {
+        let open = f.paren_opener(i)
+        if open >= 0 && f.paren_closer(open) >= 0 { return .Some((open, f.paren_closer(open))) }
+        return .None
+    }
+    if f.k(i) == T_OPEN_SHORT_ARRAY && (sure || f.square(i) == Square.List) { .Some((i, f.bracket_closer(i))) } else { .None }
+}
+
+// Parentheses and scopes
+
+const S_CALL_LIKE: [u64; 4] = set_of([T_ISSET, T_UNSET, T_EMPTY, T_EXIT, T_EVAL, T_USE])
+
+/// The word that the parentheses at `i` belong to; -1 for none.
+pub fn File.owner_of(f: File, i: i64) -> i64 {
+    if !f.has_token(i) { return -1 }
+    if f.paren_owner(i) >= 0 { return f.paren_owner(i) }
+    if f.k(i) != T_OPEN_PARENTHESIS && f.k(i) != T_CLOSE_PARENTHESIS { return -1 }
+    let open = if f.k(i) == T_CLOSE_PARENTHESIS { f.paren_opener(i) } else { i }
+    let prev = f.code_before(open - 1)
+    if prev >= 0 && f.is_in(prev, S_CALL_LIKE) { prev } else { -1 }
+}
+
+/// The innermost parentheses around `i` whose owner is of a kind in `set`: the owner; -1 for none.
+pub fn File.last_owner(f: File, i: i64, set: [u64; 4]) -> i64 {
+    let n = f.nest(i)
+    while n >= 0 {
+        let owner = f.owner_of(f.nests[n.to_u64()].token.to_i64())
+        if owner >= 0 && f.is_in(owner, set) { return owner }
+        n = f.nests[n.to_u64()].up.to_i64()
+    }
+    -1
+}
+
+@derive(Copy, Eq)
+pub enum Part { None, Before, As, After }
+
+/// Where in the parentheses of a `foreach` token `i` is.
+pub fn File.foreach_part(f: File, i: i64) -> Part {
+    let owner = f.last_owner(i, set_of([T_FOREACH]))
+    if owner < 0 { return .None }
+    let x = f.paren_opener(owner) + 1
+    let end = f.paren_closer(owner)
+    while x < end {
+        if f.bracket_closer(x) >= 0 { x = f.bracket_closer(x) }
+        else if f.paren_closer(x) >= 0 { x = f.paren_closer(x) }
+        else if f.k(x) == T_AS { return if x == i { .As } else if i < x { .Before } else { .After } }
+        x += 1
+    }
+    .None
+}
+
+/// The scope right around `i`, if its kind is in `set`; -1 otherwise.
+pub fn File.direct_scope(f: File, i: i64, set: [u64; 4]) -> i64 {
+    let c = f.inner_cond(i)
+    if c >= 0 && f.is_in(c, set) { c } else { -1 }
+}
+
+/// The innermost scope around `i` whose kind is in `set`; -1 for none.
+pub fn File.last_condition_in(f: File, i: i64, set: [u64; 4]) -> i64 {
+    let c = f.cond(i)
+    while c >= 0 {
+        if has(set, f.cond_kind(c)) { return f.conds[c.to_u64()].token.to_i64() }
+        c = f.cond_up(c)
+    }
+    -1
+}
+
+pub fn File.is_class_constant(f: File, i: i64) -> bool { f.k(i) == T_CONST && f.direct_scope(i, S_OO_SCOPE_TOKENS) >= 0 }
+
+const S_PROPERTY_SCOPES: [u64; 4] = set_of([T_CLASS, T_ANON_CLASS, T_INTERFACE, T_TRAIT])
+
+/// Whether the variable at `i` declares a property.
+pub fn File.is_property(f: File, i: i64) -> bool {
+    if f.k(i) != T_VARIABLE { return false }
+    let scope = f.direct_scope(i, S_PROPERTY_SCOPES)
+    if scope < 0 { return false }
+    let open = if f.nested(i) { f.inner_paren(i) } else { -1 }
+    open < 0 || open < scope || f.owner_of(open) < 0 || f.k(f.owner_of(open)) != T_FUNCTION
+}
+
+/// The token of one of the words before the class at `i`; -1 for none.
+pub fn File.class_word(f: File, i: i64, kind: u8) -> i64 {
+    let x = i - 1
+    while x > 0 && (f.blank(x) || f.is_in(x, set_of([T_ABSTRACT, T_FINAL, T_READONLY]))) {
+        if f.k(x) == kind { return x }
+        x -= 1
+    }
+    -1
+}
+
+// Arguments and items
+
+/// One argument of a call, or one item of an array.
+@derive(Copy)
+pub struct Arg {
+    pub start: i64
+    pub end: i64
+    /// The number it counts as, from 1.
+    pub place: i64
+    /// The token of its name, for a named one.
+    pub name: i64 = -1
+}
+
+const S_ARG_STOPS: [u64; 4] = both(S_SCOPE_OPENERS, set_of([T_COMMA, T_OPEN_SHORT_ARRAY, T_OPEN_SQUARE_BRACKET, T_OPEN_PARENTHESIS, T_DOC_COMMENT_OPEN_TAG, T_ATTRIBUTE]))
+
+/// The arguments of the call at `i`, or the items of the array there.
+pub fn File.args(f: File, i: i64) -> Vec<Arg> { if f.k(i) == T_OPEN_SHORT_ARRAY && !f.is_array(i) { [] } else { f.args_of(i, 0) } }
+
+/// The same for something known to be a call or an array; `limit` 0 for all.
+pub fn File.args_of(f: File, i: i64, limit: i64) -> Vec<Arg> {
+    let out: Vec<Arg> = []
+    let next = f.code_from(i + 1)
+    if next < 0 { return out }
+    let open = i
+    let close = f.bracket_closer(i)
+    if f.k(i) == T_OPEN_SHORT_ARRAY {
+        if next == close || close < 0 { return out }
+    } else {
+        if f.k(next) != T_OPEN_PARENTHESIS || f.paren_closer(next) < 0 { return out }
+        open = next
+        close = f.paren_closer(next)
+        if f.next_not(both(S_EMPTY_TOKENS, set_of([T_ELLIPSIS])), open + 1, close + 1) == close { return out }
+    }
+    let end_kind = f.k(close)
+    let stops = both(S_ARG_STOPS, set_of([end_kind]))
+    let named = f.is_in(i, S_CALLED)
+    let start = open + 1
+    let place: i64 = 1
+    let x = f.next_in(stops, open + 1, close + 1)
+    while x >= 0 {
+        let k = f.k(x)
+        let to = x
+        if f.bracket_opener(x) == x && f.bracket_closer(x) >= 0 { to = f.bracket_closer(x) }
+        else if k == T_OPEN_PARENTHESIS && f.paren_closer(x) >= 0 { to = f.paren_closer(x) }
+        else if f.scope_condition(x) == x && f.scope_closer(x) >= 0 { to = f.scope_closer(x) }
+        else if k == T_DOC_COMMENT_OPEN_TAG { to = f.comment_end(x) }
+        else if k == T_ATTRIBUTE && f.attribute_closer(x) >= 0 { to = f.attribute_closer(x) }
+        else if k == T_COMMA || k == end_kind {
+            let name: i64 = -1
+            if named {
+                let first = f.next_not(S_EMPTY_TOKENS, start, x)
+                if first >= 0 && first != x - 1 && f.k(first) == T_PARAM_NAME {
+                    let colon = f.next_not(S_EMPTY_TOKENS, first + 1, x)
+                    if colon >= 0 && f.k(colon) == T_COLON { name = first; start = colon + 1 }
+                }
+            }
+            out.push(Arg { start, end: x - 1, place, name })
+            if f.next_not(S_EMPTY_TOKENS, x + 1, close) < 0 || (limit > 0 && place == limit) { return out }
+            start = x + 1
+            place += 1
+        }
+        x = f.next_in(stops, to + 1, close + 1)
+    }
+    out
+}
+
+/// The text of an argument, trimmed; without its comments when `clean` is on.
+pub fn File.args_text(f: File, a: Arg, clean: bool) -> str {
+    text_of(trim_both(f.pick_text(a.start, a.end, if clean { S_COMMENT_TOKENS } else { S_NONE }).view_of()))
+}
+
+/// The texts of the tokens from `start` to `end`, less those in `skip`.
+pub fn File.pick_text(f: File, start: i64, end: i64, skip: [u64; 4]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let x = std.num.max(start, 0)
+    while x <= end && x < f.n {
+        if !f.is_in(x, skip) { out.push_bytes(f.text(x)) }
+        x += 1
+    }
+    out
+}
+
+/// The same text without any comments and blanks.
+pub fn File.bare_text(f: File, start: i64, end: i64) -> str { text_of(f.pick_text(start, end, both(S_COMMENT_TOKENS, S_SPACE)).view_of()) }
+
+/// The same text with every blank as a single space, and without comments when `clean` is on.
+pub fn File.compact_text(f: File, start: i64, end: i64, clean: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let last: u8 = NOTHING
+    let x = std.num.max(start, 0)
+    while x <= end && x < f.n {
+        if clean && f.is_in(x, S_COMMENT_TOKENS) { x += 1; continue }
+        if f.k(x) == T_WHITESPACE { if last != T_WHITESPACE { out.push_byte(' ') } } else { out.push_bytes(f.text(x)) }
+        last = f.k(x)
+        x += 1
+    }
+    text_of(out.view_of())
+}
+
+/// The argument at `place`, or the one with one of the names (written `a|b`).
+pub fn File.arg(f: File, list: Vec<Arg>, place: i64, names: str) -> Option<Arg> {
+    let from: u64 = 0
+    let b = bytes_of(names)
+    while from < b.len {
+        let to = from
+        while to < b.len && b[to] != '|' { to += 1 }
+        let name = text_of(b[from..to])
+        for a in list { if a.name >= 0 && f.is(a.name, name) { return .Some(a) } }
+        from = to + 1
+    }
+    for a in list { if a.place == place && a.name < 0 { return .Some(a) } }
+    .None
+}
+
+const S_ARROW_STOPS: [u64; 4] = both(S_CLOSED_SCOPES, set_of([T_DOUBLE_ARROW, T_ARRAY, T_OPEN_SHORT_ARRAY, T_LIST, T_FN, T_MATCH, T_ATTRIBUTE]))
+const S_ARROW_SCOPES: [u64; 4] = both(S_CLOSED_SCOPES, set_of([T_FN, T_MATCH]))
+
+/// The `=>` of the array item from `start` to `end`; -1 for none.
+pub fn File.double_arrow(f: File, start: i64, end: i64) -> i64 {
+    let x = f.next_in(S_ARROW_STOPS, start, end + 1)
+    while x >= 0 {
+        let k = f.k(x)
+        let to: i64 = -1
+        if k == T_DOUBLE_ARROW { return x }
+        if has(S_ARROW_SCOPES, k) && f.scope_closer(x) >= 0 { to = f.scope_closer(x) }
+        else if k == T_ATTRIBUTE && f.attribute_closer(x) >= 0 { to = f.attribute_closer(x) }
+        else if f.paren_closer(x) >= 0 { to = f.paren_closer(x) }
+        else if f.bracket_closer(x) >= 0 { to = f.bracket_closer(x) }
+        if to < 0 { return -1 }
+        x = f.next_in(S_ARROW_STOPS, to + 1, end + 1)
+    }
+    -1
+}
+
+/// One target of a list assignment.
+pub struct ListItem {
+    pub start: i64 = -1
+    pub end: i64 = -1
+    pub text: str = ""
+    /// Whether the target is a plain variable.
+    pub variable: bool = false
+    pub nested: bool = false
+    pub key_start: i64 = -1
+}
+
+pub fn File.list_items(f: File, i: i64) -> Vec<ListItem> {
+    let out: Vec<ListItem> = []
+    let Some((open, close)) = f.list_ends(i, false) else { return out }
+    let start: i64 = -1
+    let last: i64 = -1
+    let comma = open
+    let nested = false
+    let key: i64 = -1
+    let x = open + 1
+    while x <= close {
+        if f.blank(x) { x += 1; continue }
+        let k = f.k(x)
+        if k == T_DOUBLE_ARROW {
+            key = start
+            start = -1
+            last = -1
+            nested = false
+        } else if k == T_COMMA || x == close {
+            if x == close && start < 0 && comma == open { break }
+            out.push(ListItem {
+                start, end: last, nested, key_start: key, text: if start < 0 { "" } else { text_of(trim_both(f.compact_text(start, last, true))) },
+                variable: start >= 0 && !nested && f.k(start) == T_VARIABLE,
+            })
+            start = -1
+            last = -1
+            nested = false
+            key = -1
+            comma = x
+        } else if k == T_LIST || k == T_OPEN_SHORT_ARRAY {
+            if start < 0 { start = x }
+            nested = true
+            x = if k == T_LIST { std.num.max(f.paren_closer(x), x) } else { f.bracket_closer(x) }
+            last = x
+        } else {
+            if k != T_BITWISE_AND {
+                if start < 0 { start = x }
+                if f.bracket_opener(x) == x && f.bracket_closer(x) >= 0 { x = f.bracket_closer(x) }
+                else if k == T_OPEN_PARENTHESIS && f.paren_closer(x) >= 0 { x = f.paren_closer(x) }
+                else if f.scope_condition(x) == x && f.scope_closer(x) >= 0 { x = f.scope_closer(x) }
+                else if k == T_ATTRIBUTE && f.attribute_closer(x) >= 0 { x = f.attribute_closer(x) }
+            }
+            last = x
+        }
+        x += 1
+    }
+    out
+}
+
+// Strings
+
+/// The last token of the text string that starts at `i`.
+pub fn File.string_end(f: File, i: i64) -> i64 {
+    let k = f.k(i)
+    let x = i
+    if k == T_START_HEREDOC { k = T_HEREDOC; x += 1 }
+    if k == T_START_NOWDOC { k = T_NOWDOC; x += 1 }
+    while x < f.n && f.k(x) == k { x += 1 }
+    x - 1
+}
+
+/// The whole text string that starts at `i`, without the marks of a heredoc.
+pub fn File.whole_string(f: File, i: i64) -> str {
+    let doc = f.k(i) == T_START_HEREDOC || f.k(i) == T_START_NOWDOC
+    let from = if doc { i + 1 } else { i }
+    let text = f.pick_text(from, f.string_end(i), S_NONE)
+    let b = text.view_of()
+    if doc { while b.len > 0 && (b[b.len - 1] == '\n' || b[b.len - 1] == '\r') { b = b[0..b.len - 1] } }
+    text_of(b)
+}
+
+/// The text without the quotes around it.
+pub fn unquoted(s: str) -> str {
+    let b = bytes_of(s)
+    if b.len >= 2 && (b[0] == '\'' || b[0] == '"') && b[b.len - 1] == b[0] { text_of(b[1..b.len - 1]) } else { s.clone() }
+}
+
+/// A variable or expression inside a text string.
+pub struct Embed { pub at: u64, pub text: str }
+
+priv fn is_name_start(c: u8) -> bool { std.text.is_ascii_alpha(c) || c == '_' || c >= 0x7F }
+priv fn is_name_byte(c: u8) -> bool { is_name_start(c) || (c >= '0' && c <= '9') }
+
+priv fn name_end(b: [u8], from: u64) -> u64 {
+    let n = from
+    if n < b.len && is_name_start(b[n]) { while n < b.len && is_name_byte(b[n]) { n += 1 } }
+    n
+}
+
+/// Splits a text into what it embeds and what remains.
+pub fn split_embeds(s: str) -> (Vec<Embed>, str) {
+    let b = bytes_of(s)
+    let found: Vec<Embed> = []
+    let rest = std.bytes.Bytes.new()
+    let n: u64 = 0
+    while n < b.len {
+        if b[n] == '\\' {
+            // A run of backslashes: an odd one escapes what follows.
+            let e = n
+            while e < b.len && b[e] == '\\' { e += 1 }
+            if (e - n) % 2 == 1 && e < b.len { e += 1 }
+            rest.push_bytes(b[n..e])
+            n = e
+            continue
+        }
+        let next = if n + 1 < b.len { b[n + 1] } else { 0 }
+        let braces: u64 = if (b[n] == '{' && next == '$') || (b[n] == '$' && next == '{') { 1 } else { 0 }
+        if braces == 0 && !(b[n] == '$' && is_name_start(next)) {
+            rest.push_byte(b[n])
+            n += 1
+            continue
+        }
+        if braces == 0 {
+            let e = name_end(b, n + 1)
+            let to = e
+            let arrow = if e < b.len && b[e] == '?' { e + 1 } else { e }
+            if arrow + 1 < b.len && b[arrow] == '-' && b[arrow + 1] == '>' && name_end(b, arrow + 2) > arrow + 2 { to = name_end(b, arrow + 2) }
+            else if e < b.len && b[e] == '[' {
+                let c = e + 1
+                while c < b.len && b[c] != ']' && b[c] != '\'' && b[c] != '"' && !is_space(b[c]) { c += 1 }
+                if c < b.len && b[c] == ']' && c > e + 1 { to = c + 1 }
+            }
+            found.push(Embed { at: n, text: text_of(b[n..to]) })
+            n = to
+            continue
+        }
+        let single = false
+        let double = false
+        let open: u64 = 1
+        let x = n + 2
+        while x < b.len {
+            let c = b[x]
+            if !double && c == '\'' { single = !single }
+            else if !single && c == '"' { double = !double }
+            else if !single && !double && b[x - 1] != '\\' {
+                if c == '{' { open += 1 }
+                if c == '}' { open -= 1; if open == 0 { break } }
+            }
+            x += 1
+        }
+        // Without an end the string is broken: only what came before counts.
+        if x >= b.len { return (found, text_of(rest.view_of())) }
+        found.push(Embed { at: n, text: text_of(b[n..x + 1]) })
+        n = x + 1
+    }
+    (found, text_of(rest.view_of()))
+}
+
+/// A text as part of a message code.
+pub fn as_code(s: str) -> str {
+    let out = ""
+    for c in bytes_of(s) { out.push_byte(if std.text.is_ascii_alpha(c) || (c >= '0' && c <= '9') { c } else { '_' }) }
+    out
+}
+
+// Namespaces and `use`
+
+const S_NAMESPACE_CLOSERS: [u64; 4] = set_of([T_SEMICOLON, T_OPEN_CURLY_BRACKET, T_CLOSE_TAG])
+
+pub fn File.declares_namespace(f: File, i: i64) -> bool {
+    if f.k(i) != T_NAMESPACE || f.cond(i) >= 0 || f.nested(i) { return false }
+    let next = f.code_from(i + 1)
+    if next < 0 || (f.k(next) != T_STRING && f.k(next) != T_OPEN_CURLY_BRACKET) { return false }
+    f.statement_start(i, S_NONE) == i
+}
+
+/// The name that the namespace declaration at `i` gives; none for anything else.
+pub fn File.declared_namespace(f: File, i: i64) -> Option<str> {
+    if !f.declares_namespace(i) { return .None }
+    let end = f.next_in(S_NAMESPACE_CLOSERS, i + 1, f.n)
+    if end < 0 { return .None }
+    .Some(f.bare_text(i + 1, end - 1))
+}
+
+const S_NAMESPACE_SEARCH: [u64; 4] = set_of([T_NAMESPACE, T_CLOSE_CURLY_BRACKET, T_CLOSE_PARENTHESIS, T_CLOSE_SHORT_ARRAY, T_CLOSE_SQUARE_BRACKET, T_DOC_COMMENT_CLOSE_TAG, T_ATTRIBUTE_END])
+
+/// The name of the namespace that token `i` is in; empty for the global one.
+pub fn File.namespace_at(f: File, i: i64) -> str {
+    if !f.holds_kind(T_NAMESPACE) { return "" }
+    if f.k(i) == T_NAMESPACE && f.declares_namespace(i) { return "" }
+    let around = f.condition(i, T_NAMESPACE)
+    if around >= 0 { return f.declared_namespace(around) ?? "" }
+    let x = i
+    let c = f.cond(i)
+    while c >= 0 { x = f.conds[c.to_u64()].token.to_i64(); c = f.cond_up(c) }
+    if f.nested(x) { x = f.outer_paren(x) }
+    x = f.prev_in(S_NAMESPACE_SEARCH, x - 1, 0)
+    while x >= 0 {
+        let k = f.k(x)
+        let to = x
+        if k == T_CLOSE_CURLY_BRACKET {
+            if f.scope_condition(x) >= 0 {
+                if f.k(f.scope_condition(x)) == T_NAMESPACE { return "" }
+                to = f.scope_condition(x)
+            }
+        } else if f.bracket_opener(x) >= 0 { to = f.bracket_opener(x) }
+        else if f.paren_owner(x) >= 0 { to = f.paren_owner(x) }
+        else if f.paren_opener(x) >= 0 { to = f.paren_opener(x) }
+        else if f.attribute_opener(x) >= 0 { to = f.attribute_opener(x) }
+        else if k == T_DOC_COMMENT_CLOSE_TAG { to = std.num.max(f.prev_kind(T_DOC_COMMENT_OPEN_TAG, x, 0), 0) }
+        else if k == T_NAMESPACE && f.declares_namespace(x) {
+            if f.next_in(S_NAMESPACE_CLOSERS, x + 1, f.n) > i { return "" }
+            return f.declared_namespace(x) ?? ""
+        }
+        x = f.prev_in(S_NAMESPACE_SEARCH, to - 1, 0)
+    }
+    ""
+}
+
+/// Whether the `use` at `i` imports names.
+pub fn File.is_import(f: File, i: i64) -> bool {
+    if f.k(i) != T_USE || f.paren_owner(i) == i { return false }
+    let prev = f.code_before(i - 1)
+    if prev >= 0 && f.k(prev) == T_CLOSE_PARENTHESIS {
+        let owner = f.owner_of(prev)
+        if owner >= 0 && (f.k(owner) == T_CLOSURE || f.k(owner) == T_FUNCTION) { return false }
+    }
+    if f.code_from(i + 1) < 0 { return false }
+    f.cond(i) < 0 || f.inner_cond_kind(i) == T_NAMESPACE
+}
+
+pub struct Import { pub alias: str, pub name: str }
+
+/// What an import statement brings in, by sort.
+pub struct Imports { pub names: Vec<Import> = [], pub functions: Vec<Import> = [], pub constants: Vec<Import> = [] }
+
+priv fn put_import(mut list: Vec<Import>, alias: str, name: str) {
+    for n in 0..list.len() { if list[n].alias == alias { list[n].name = name.clone(); return } }
+    list.push(Import { alias: alias.clone(), name: name.clone() })
+}
+
+pub fn without_root(s: str) -> str {
+    let n: u64 = 0
+    let b = bytes_of(s)
+    while n < b.len && b[n] == '\\' { n += 1 }
+    text_of(b[n..b.len])
+}
+
+pub fn File.imports(f: File, i: i64) -> Imports {
+    let out = Imports {}
+    let end = f.next_in(set_of([T_SEMICOLON, T_CLOSE_TAG]), i + 1, f.n)
+    let start = true
+    let group = false
+    let fixed = false
+    let aliased = false
+    let base = ""
+    let name = ""
+    let alias = ""
+    let kind = ""
+    for x in (i + 1)..end + 1 {
+        if f.blank(x) { continue }
+        match f.k(x) {
+            T_STRING => {
+                if start && !fixed {
+                    let word = lower_text(f.text(x))
+                    if word == "function" || word == "const" {
+                        kind = word
+                        start = false
+                        if !group { fixed = true }
+                        continue
+                    }
+                    kind = "name"
+                }
+                start = false
+                if !aliased { name.push(f.string(x)) }
+                alias = f.string(x)
+            },
+            T_AS => { aliased = true },
+            T_OPEN_USE_GROUP => {
+                start = true
+                group = true
+                base = name
+                name = ""
+            },
+            T_SEMICOLON | T_CLOSE_TAG | T_CLOSE_USE_GROUP | T_COMMA => {
+                if name != "" {
+                    let whole = if group { "${without_root(base)}$name" } else { without_root(name) }
+                    if kind == "function" { put_import(mut out.functions, alias, whole) }
+                    else if kind == "const" { put_import(mut out.constants, alias, whole) }
+                    else { put_import(mut out.names, alias, whole) }
+                }
+                if f.k(x) != T_COMMA { break }
+                start = true
+                name = ""
+                aliased = false
+                if !fixed { kind = "" }
+            },
+            T_NS_SEPARATOR => { name.push(f.string(x)) },
+            _ => {
+                if !aliased { name.push(f.string(x)) }
+                alias = f.string(x)
+            },
+        }
+    }
+    out
+}
+
+// Spaces
+
+/// What stands between two tokens that should have a fixed gap.
+pub struct Gap { pub want: str, pub found: str, pub fixable: bool }
+
+/// Compares the gap between two tokens, in either order, with `want`; none when it is right.
+pub fn File.wrong_gap(f: File, i: i64, other: i64, want: i64) -> Option<Gap> {
+    let a = std.num.min(i, other)
+    let b = std.num.max(i, other)
+    let found: i64 = 0
+    let text = "no spaces"
+    if f.line(a) != f.line(b) {
+        found = NEWLINE
+        text = if f.line(a) + 1 == f.line(b) { "a new line" } else { "multiple new lines" }
+    } else if a + 1 != b {
+        if f.k(a + 1) == T_WHITESPACE {
+            found = f.length(a + 1)
+            text = if found == 1 { "1 space" } else { "$found spaces" }
+        } else {
+            found = -2
+            text = "non-whitespace tokens"
+        }
+    }
+    if found == want { return .None }
+    let head = f.text(a)
+    let line_comment = found == NEWLINE && f.k(a) == T_COMMENT && !(head.len > 1 && head[head.len - 2] == '*' && head[head.len - 1] == '/')
+    .Some(Gap {
+        want: if want == NEWLINE { "a new line" } else if want == 0 { "no space" } else if want == 1 { "1 space" } else { "$want spaces" },
+        found: text, fixable: f.next_not(S_SPACE, a + 1, f.n) == b && !line_comment,
+    })
+}
+
+/// A setting that is a number of spaces, `newline`, or `false` for none.
+pub fn gap_setting(s: str) -> Option<i64> {
+    if s == "false" { return .None }
+    if s == "newline" { return .Some(NEWLINE) }
+    .Some(std.num.max(number(s), 0))
+}

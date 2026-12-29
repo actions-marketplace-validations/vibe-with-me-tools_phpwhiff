@@ -1,0 +1,676 @@
+/// Turns PHP's own tokens into the ones that PHP_CodeSniffer's rules read: keywords used as
+/// names become strings, comments split into parts, and every token stays on one line.
+namespace whiff
+
+/// Marks a raw token whose text went into the one before it.
+priv const GONE: u8 = 255
+
+/// Raw kinds that PHP gives as a bare character. They are never names, numbers or keywords.
+priv const S_BARE: [u64; 4] = set_of([
+    T_OPEN_CURLY_BRACKET, T_CLOSE_CURLY_BRACKET, T_OPEN_SQUARE_BRACKET, T_CLOSE_SQUARE_BRACKET,
+    T_OPEN_PARENTHESIS, T_CLOSE_PARENTHESIS, T_COLON, T_STRING_CONCAT, T_SEMICOLON, T_EQUAL,
+    T_MULTIPLY, T_DIVIDE, T_PLUS, T_MINUS, T_MODULUS, T_BITWISE_XOR, T_BITWISE_OR, T_BITWISE_NOT,
+    T_LESS_THAN, T_GREATER_THAN, T_BOOLEAN_NOT, T_COMMA, T_ASPERAND, T_DOLLAR, T_BACKTICK,
+    T_INLINE_THEN, T_DOUBLE_QUOTED_STRING, GONE,
+])
+
+/// Kinds after which a keyword is only a name.
+pub const S_NAME_CONTEXTS: [u64; 4] = set_of([
+    T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_FUNCTION, T_CLASS, T_INTERFACE, T_TRAIT, T_ENUM,
+    T_ENUM_CASE, T_EXTENDS, T_IMPLEMENTS, T_ATTRIBUTE, T_NEW, T_CONST, T_NS_SEPARATOR, T_USE,
+    T_NAMESPACE, T_PAAMAYIM_NEKUDOTAYIM,
+])
+
+priv const S_RAW_NAMES: [u64; 4] = set_of([
+    T_STRING, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE, T_NAME_QUALIFIED, T_ARRAY, T_NAMESPACE,
+    T_NS_SEPARATOR,
+])
+
+priv const S_NULLABLE_BEFORE: [u64; 4] = both(both(S_METHOD_PREFIXES, S_SCOPE_MODIFIERS), set_of([T_FUNCTION, T_FN, T_VAR, T_READONLY]))
+priv const S_TERNARY_BEFORE: [u64; 4] = set_of([
+    T_DOUBLE_ARROW, T_OPEN_TAG, T_OPEN_TAG_WITH_ECHO, T_EQUAL, T_OPEN_CURLY_BRACKET, T_SEMICOLON,
+])
+priv const S_LABEL_STOPS: [u64; 4] = set_of([
+    T_CASE, T_SEMICOLON, T_OPEN_TAG, T_OPEN_CURLY_BRACKET, T_INLINE_THEN, T_ENUM,
+])
+
+/// The line ending of a source: the first one it uses.
+@derive(Copy, Eq)
+pub enum Eol { Lf, CrLf, Cr }
+
+pub fn Eol.of(src: [u8]) -> Eol {
+    for i in 0..src.len {
+        if src[i] == '\n' { return .Lf }
+        if src[i] == '\r' { return if peek(src, i + 1) == '\n' { .CrLf } else { .Cr } }
+    }
+    .Lf
+}
+
+@inline
+pub fn Eol.len(e: Eol) -> u64 { if e == Eol.CrLf { 2 } else { 1 } }
+
+pub fn Eol.text(e: Eol) -> str {
+    match e { .Lf => "\n", .CrLf => "\r\n", .Cr => "\r" }
+}
+
+/// Just past the first line ending in `from..to`, or `to`; and whether there was one.
+pub fn Eol.next(e: Eol, src: [u8], from: u64, to: u64) -> (u64, bool) {
+    let last: u8 = if e == Eol.Cr { '\r' } else { '\n' }
+    let i = from
+    while i < to {
+        if src[i] == last && (e != Eol.CrLf || (i > from && src[i - 1] == '\r')) { return (i + 1, true) }
+        i += 1
+    }
+    (to, false)
+}
+
+priv struct Conv {
+    raw: Vec<Raw>
+    out: Vec<Raw>
+    eol: Eol
+    /// Index of the last non-empty token that a new raw token follows.
+    last: u64 = 0
+    ternaries: Vec<u64> = []
+    in_use_group: bool = false
+    in_const: bool = false
+}
+
+priv fn Conv.emit(mut c: Conv, kind: u8, start: u32, end: u32) { c.out.push(Raw { kind, start, end }) }
+
+/// One token for each line of `start..end`.
+priv fn Conv.emit_lines(mut c: Conv, src: [u8], kind: u8, start: u32, end: u32) {
+    let at = start.to_u64()
+    let to = end.to_u64()
+    while at < to {
+        let (next, _) = c.eol.next(src, at, to)
+        c.emit(kind, at.to_u32(), next.to_u32())
+        at = next
+    }
+}
+
+@inline
+priv fn Conv.raw_kind(c: Conv, i: u64) -> u8 { if i < c.raw.len() { c.raw[i].kind } else { GONE } }
+
+@inline
+priv fn is_empty(k: u8) -> bool { has(S_EMPTY_TOKENS, k) }
+
+/// The first raw token from `i` on that isn't white space or a comment.
+priv fn Conv.solid(c: Conv, i: u64) -> u64 {
+    let x = i
+    while x < c.raw.len() && is_empty(c.raw[x].kind) { x += 1 }
+    x
+}
+
+priv fn Conv.last_kind(c: Conv) -> u8 { if c.last < c.out.len() { c.out[c.last].kind } else { GONE } }
+
+/// The kind of the non-empty token before the last one, or `GONE`.
+priv fn Conv.before_last(c: Conv) -> u8 {
+    let i = c.last
+    while i > 0 {
+        i -= 1
+        if !is_empty(c.out[i].kind) { return c.out[i].kind }
+    }
+    GONE
+}
+
+/// The tokens of `src` as PHP_CodeSniffer's rules see them, before they are linked up.
+pub fn convert(src: [u8], eol: Eol) -> Vec<Raw> {
+    let c = Conv { raw: lex(src), out: [], eol }
+    c.out = Vec.with_capacity<Raw>(c.raw.len() + c.raw.len() / 8 + 16)
+    let i: u64 = 0
+    while i < c.raw.len() {
+        if c.raw[i].kind == GONE { i += 1; continue }
+        let n = c.out.len()
+        if n > 0 && !is_empty(c.out[n - 1].kind) { c.last = n - 1 }
+        i = c.step(src, i) + 1
+    }
+    c.out
+}
+
+/// Converts the raw token at `i`, and answers the last raw token it used.
+priv fn Conv.step(mut c: Conv, src: [u8], i: u64) -> u64 {
+    let t = c.raw[i]
+    let kind = t.kind
+    let last = c.last_kind()
+    let named = has(S_NAME_CONTEXTS, last)
+
+    if kind == T_WHITESPACE {
+        c.emit_lines(src, kind, t.start, t.end)
+        return i
+    }
+    if kind == T_VARIABLE { c.emit(kind, t.start, t.end); return i }
+
+    if has(S_CONTEXT_SENSITIVE_KEYWORDS, kind) && (named || last == T_BITWISE_AND || c.in_const)
+        && !c.keeps_keyword(src, i, last, named) {
+        c.emit(T_STRING, t.start, t.end)
+        return i
+    }
+    if kind == T_CONST { c.in_const = true }
+    if c.in_const && (kind == T_EQUAL || kind == T_SEMICOLON) { c.in_const = false }
+
+    if kind == T_STATIC && last != T_NEW && c.raw_kind(c.solid(i + 1)) == T_OPEN_PARENTHESIS {
+        c.emit(T_STRING, t.start, t.end)
+        return i
+    }
+    if kind == T_DOC_COMMENT || (kind == T_COMMENT && reads(src, t.start.to_u64(), "/**") && !(t.end - t.start == 4 && src[t.start.to_u64() + 3] == '/')) {
+        c.doc_comment(src, t.start.to_u64(), t.end.to_u64())
+        return i
+    }
+    if kind == T_COMMENT && src[t.start.to_u64()] == '#' || (kind == T_COMMENT && peek(src, t.start.to_u64() + 1) == '/') {
+        let end = t.end
+        if c.raw_kind(i + 1) == T_WHITESPACE {
+            let w = c.raw[i + 1]
+            let a = src[w.start.to_u64()]
+            let b = if w.end - w.start > 1 { src[w.start.to_u64() + 1] } else { 0 }
+            let take: u32 = if (a == '\r' && b == '\n') || (a == '\n' && b == '\r') { 2 } else if a == '\n' { 1 } else { 0 }
+            if take > 0 {
+                end += take
+                if w.start + take == w.end { c.raw[i + 1].kind = GONE } else { c.raw[i + 1].start = w.start + take }
+            }
+        }
+        c.emit_lines(src, kind, t.start, end)
+        return i
+    }
+    if kind == T_DOUBLE_QUOTED_STRING { return c.quoted_string(src, i) }
+    if kind == T_CONSTANT_ENCAPSED_STRING && src[t.start.to_u64()] == 'b' {
+        c.emit(T_BINARY_CAST, t.start, t.start + 1)
+        c.emit_lines(src, kind, t.start + 1, t.end)
+        return i
+    }
+    if kind == T_STRING_CAST {
+        let at = space_end(src, t.start.to_u64() + 1)
+        if reads(src, at, "binary") {
+            c.emit(T_BINARY_CAST, t.start, t.end)
+            return i
+        }
+    }
+    if kind == T_START_HEREDOC { return c.heredoc(src, i) }
+
+    if kind == T_STRING && c.raw_is(src, i, "enum") && c.raw_kind(c.solid(i + 1)) == T_STRING {
+        c.raw[i].kind = T_ENUM
+        c.emit(T_ENUM, t.start, t.end)
+        return i
+    }
+    if kind == T_CASE && !named && c.in_enum(i) {
+        c.raw[i].kind = T_ENUM_CASE
+        c.emit(T_ENUM_CASE, t.start, t.end)
+        return i
+    }
+    if (kind == T_PUBLIC || kind == T_PROTECTED || kind == T_PRIVATE) && c.raw_kind(i + 1) == T_OPEN_PARENTHESIS
+        && c.raw_kind(i + 2) == T_STRING && c.raw_is(src, i + 2, "set") && c.raw_kind(i + 3) == T_CLOSE_PARENTHESIS {
+        let set = if kind == T_PUBLIC { T_PUBLIC_SET } else if kind == T_PROTECTED { T_PROTECTED_SET } else { T_PRIVATE_SET }
+        c.emit(set, t.start, c.raw[i + 3].end)
+        return i + 3
+    }
+    if kind == T_NAME_QUALIFIED || kind == T_NAME_FULLY_QUALIFIED || kind == T_NAME_RELATIVE {
+        c.split_name(src, t)
+        return i
+    }
+    if kind == T_ATTRIBUTE {
+        c.emit(kind, t.start, t.end)
+        let depth: u64 = 1
+        for x in (i + 1)..c.raw.len() {
+            let k = c.raw[x].kind
+            if k == T_OPEN_SQUARE_BRACKET || k == T_ATTRIBUTE { depth += 1 }
+            if k == T_CLOSE_SQUARE_BRACKET {
+                depth -= 1
+                if depth == 0 {
+                    c.raw[x].kind = T_ATTRIBUTE_END
+                    break
+                }
+            }
+        }
+        return i
+    }
+    let word = !has(S_BARE, kind) && is_label_start(src[t.start.to_u64()])
+    if word && c.raw_kind(c.solid(i + 1)) == T_COLON {
+        let k = c.raw[c.solid_before(i)].kind
+        if i > 0 && (k == T_OPEN_PARENTHESIS || k == T_COMMA) {
+            c.raw[i].kind = T_PARAM_NAME
+            c.emit(T_PARAM_NAME, t.start, t.end)
+            return i
+        }
+    }
+    if word && c.raw_is(src, i, "readonly") && (!named || last == T_NEW) {
+        if c.readonly_keyword(src, i) {
+            c.raw[i].kind = T_READONLY
+            c.emit(T_READONLY, t.start, t.end)
+        } else {
+            c.emit(T_STRING, t.start, t.end)
+        }
+        return i
+    }
+    if kind == T_YIELD_FROM && t.end - t.start >= 10 && c.yield_from(src, i) { return i }
+
+    if word && (kind == T_MATCH || (kind == T_STRING && c.raw_is(src, i, "match"))) {
+        let matches = c.raw_kind(c.solid(i + 1)) == T_OPEN_PARENTHESIS && !named
+        if matches != (kind == T_MATCH) {
+            c.emit(if matches { T_MATCH } else { T_STRING }, t.start, t.end)
+            return i
+        }
+    }
+    if kind == T_DEFAULT && !named {
+        let x = i + 1
+        while x < c.raw.len() && (c.raw[x].kind == T_COMMA || is_empty(c.raw[x].kind)) { x += 1 }
+        if c.raw_kind(x) == T_DOUBLE_ARROW {
+            c.raw[x].kind = T_MATCH_ARROW
+            c.emit(T_MATCH_DEFAULT, t.start, t.end)
+            return i
+        }
+    }
+    if kind == T_INLINE_THEN {
+        let is = c.question(i)
+        if is == T_INLINE_THEN { c.ternaries.push(i) }
+        c.emit(is, t.start, t.end)
+        return i
+    }
+    if i > 1 && c.raw[i - 1].kind == T_PAAMAYIM_NEKUDOTAYIM && !has(S_BARE, kind) && kind != T_STRING
+        && kind != T_VARIABLE && !is_empty(kind) {
+        c.emit(T_STRING, t.start, t.end)
+        return i
+    }
+    if (kind == T_FUNCTION || kind == T_FN) && last != T_USE { c.nullable_return(i) }
+
+    if kind == T_STRING && c.raw_kind(i + 1) == T_COLON && (i == 0 || c.raw[i - 1].kind != T_PAAMAYIM_NEKUDOTAYIM) {
+        let x = c.out.len() - 1
+        while x > 0 && !has(S_LABEL_STOPS, c.out[x].kind) { x -= 1 }
+        let k = c.out[x].kind
+        if k != T_CASE && k != T_INLINE_THEN && k != T_ENUM {
+            c.emit(T_GOTO_LABEL, t.start, c.raw[i + 1].end)
+            return i + 1
+        }
+    }
+    c.plain(src, i, kind, last, named)
+    i
+}
+
+/// Whether raw token `i` reads `word` in any letter case.
+priv fn Conv.raw_is(c: Conv, src: [u8], i: u64, word: str) -> bool {
+    let t = c.raw[i]
+    (t.end - t.start).to_u64() == word.len() && reads(src, t.start.to_u64(), word)
+}
+
+/// Whether a keyword in a place where names go is still a keyword.
+priv fn Conv.keeps_keyword(mut c: Conv, src: [u8], i: u64, last: u8, named: bool) -> bool {
+    let kind = c.raw[i].kind
+    let keep = false
+    if named {
+        keep = match last {
+            T_NEW => kind == T_CLASS || kind == T_STATIC
+                || (c.raw_is(src, i, "readonly") && c.raw_kind(c.solid(i + 1)) == T_CLASS),
+            T_CLASS => kind == T_EXTENDS || kind == T_IMPLEMENTS,
+            _ => false,
+        }
+        if kind == T_NAMESPACE && c.raw_kind(c.solid(i + 1)) == T_NS_SEPARATOR { keep = true }
+        if kind == T_EXIT && last == T_NS_SEPARATOR {
+            let b = c.before_last()
+            if b != GONE && b != T_STRING && b != T_NAMESPACE { keep = true }
+        }
+    }
+    if last == T_CONST || c.in_const {
+        keep = true
+        let k = c.raw_kind(c.solid(i + 1))
+        if k == T_EQUAL || k == T_SEMICOLON {
+            keep = false
+            c.in_const = false
+        }
+    }
+    if last == T_BITWISE_AND { keep = c.before_last() != T_FUNCTION }
+    keep
+}
+
+/// Splits `/** ... */` into its opener, stars, tags, texts and white space.
+priv fn Conv.doc_comment(mut c: Conv, src: [u8], start: u64, end: u64) {
+    let marks = start
+    while marks < end && (src[marks] == '/' || src[marks] == '*') { marks += 1 }
+    let body = marks
+    if marks == end && src[end - 1] == '/' && src[end - 2] == '*' { body = end - 2 }
+    c.emit(T_DOC_COMMENT_OPEN_TAG, start.to_u32(), body.to_u32())
+    let close = end
+    while close > body && (src[close - 1] == '/' || src[close - 1] == '*') { close -= 1 }
+    let at = body
+    let first = true
+    while at < close {
+        let (next, _) = c.eol.next(src, at, close)
+        let x = c.doc_space(src, at, next)
+        if x < next {
+            if !first && src[x] == '*' {
+                c.emit(T_DOC_COMMENT_STAR, x.to_u32(), (x + 1).to_u32())
+                x += 1
+            }
+            c.doc_line(src, x, next)
+        } else { break }
+        first = false
+        at = next
+    }
+    c.emit(T_DOC_COMMENT_CLOSE_TAG, close.to_u32(), end.to_u32())
+}
+
+priv fn Conv.doc_space(mut c: Conv, src: [u8], from: u64, to: u64) -> u64 {
+    let x = from
+    while x < to && (src[x] == ' ' || src[x] == '\t') { x += 1 }
+    if x > from { c.emit(T_DOC_COMMENT_WHITESPACE, from.to_u32(), x.to_u32()) }
+    x
+}
+
+priv fn Conv.doc_line(mut c: Conv, src: [u8], from: u64, to: u64) {
+    let x = c.doc_space(src, from, to)
+    if x >= to { return }
+    if src[x] == '@' && !reads(src[0..to], x, "@phpcs:") {
+        let e = x + 1
+        while e < to && !(is_space(src[e]) || src[e] == 0x0B || src[e] == 0x0C) { e += 1 }
+        if e > x + 1 {
+            c.emit(T_DOC_COMMENT_TAG, x.to_u32(), e.to_u32())
+            x = c.doc_space(src, e, to)
+        }
+    }
+    let (stop, found) = c.eol.next(src, x, to)
+    let text_end = if found { stop - c.eol.len() } else { to }
+    if text_end > x { c.emit(T_DOC_COMMENT_STRING, x.to_u32(), text_end.to_u32()) }
+    if found { c.emit(T_DOC_COMMENT_WHITESPACE, text_end.to_u32(), stop.to_u32()) }
+}
+
+priv fn Conv.quoted_string(mut c: Conv, src: [u8], i: u64) -> u64 {
+    let start = c.raw[i].start
+    if c.raw[i].end - start == 2 {
+        c.emit(T_BINARY_CAST, start, start + 1)
+        start += 1
+    }
+    let open: u64 = 0
+    let x = i + 1
+    while x < c.raw.len() {
+        let k = c.raw[x].kind
+        if k == T_CURLY_OPEN || k == T_DOLLAR_OPEN_CURLY_BRACES { open += 1 }
+        else if k == T_CLOSE_CURLY_BRACKET && open > 0 { open -= 1 }
+        else if k == T_DOUBLE_QUOTED_STRING && open == 0 { break }
+        x += 1
+    }
+    let end = if x < c.raw.len() { c.raw[x].end } else { src.len.to_u32() }
+    c.emit_lines(src, T_DOUBLE_QUOTED_STRING, start, end)
+    x
+}
+
+priv fn Conv.heredoc(mut c: Conv, src: [u8], i: u64) -> u64 {
+    let t = c.raw[i]
+    let now = false
+    for x in t.start.to_u64()..t.end.to_u64() { if src[x] == '\'' { now = true } }
+    let x = i + 1
+    while x < c.raw.len() && c.raw[x].kind != T_END_HEREDOC { x += 1 }
+    if x == c.raw.len() {
+        c.emit(T_STRING, t.start, t.end)
+        return i
+    }
+    c.emit(if now { T_START_NOWDOC } else { T_START_HEREDOC }, t.start, t.end)
+    let close = c.raw[x]
+    c.emit_lines(src, if now { T_NOWDOC } else { T_HEREDOC }, t.end, close.start)
+    c.emit(if now { T_END_NOWDOC } else { T_END_HEREDOC }, close.start, close.end)
+    x
+}
+
+priv fn Conv.in_enum(c: Conv, i: u64) -> bool {
+    let scope: i64 = 1
+    let x = i
+    while x > 1 {
+        x -= 1
+        let k = c.raw[x].kind
+        if k == T_CLOSE_CURLY_BRACKET { scope += 1 }
+        else if k == T_OPEN_CURLY_BRACKET { scope -= 1 }
+        else if scope == 0 {
+            if k == T_SWITCH { return false }
+            if k == T_ENUM || k == T_ENUM_CASE { return true }
+        }
+    }
+    false
+}
+
+/// A name with backslashes becomes one token for each part and each backslash.
+priv fn Conv.split_name(mut c: Conv, src: [u8], t: Raw) {
+    let at = t.start
+    if t.kind == T_NAME_FULLY_QUALIFIED {
+        c.emit(T_NS_SEPARATOR, at, at + 1)
+        at += 1
+        let n = (t.end - at).to_u64()
+        let s = at.to_u64()
+        let special = if n == 4 && reads(src, s, "exit") || n == 3 && reads(src, s, "die") { T_EXIT }
+            else if n == 4 && reads(src, s, "true") { T_TRUE }
+            else if n == 5 && reads(src, s, "false") { T_FALSE }
+            else if n == 4 && reads(src, s, "null") { T_NULL }
+            else { T_NONE }
+        if special != T_NONE {
+            c.emit(special, at, t.end)
+            return
+        }
+    } else if t.kind == T_NAME_RELATIVE {
+        c.emit(T_NAMESPACE, at, at + 9)
+        c.emit(T_NS_SEPARATOR, at + 9, at + 10)
+        at += 10
+    }
+    while at < t.end {
+        if src[at.to_u64()] == '\\' {
+            c.emit(T_NS_SEPARATOR, at, at + 1)
+            at += 1
+        } else {
+            let e = label_end(src, at.to_u64()).to_u32()
+            c.emit(T_STRING, at, e)
+            at = e
+        }
+    }
+}
+
+/// `readonly (` is a function call, unless the parentheses hold a type for a property.
+priv fn Conv.readonly_keyword(c: Conv, src: [u8], i: u64) -> bool {
+    let x = c.solid(i + 1)
+    if c.raw_kind(x) != T_OPEN_PARENTHESIS { return true }
+    let parens: u64 = 1
+    let pipes: u64 = 0
+    x += 1
+    while x < c.raw.len() {
+        let k = c.raw[x].kind
+        if k == T_BITWISE_OR { pipes += 1 }
+        else if k == T_CLOSE_PARENTHESIS || k == T_OPEN_PARENTHESIS { parens += 1 }
+        else if is_empty(k) || has(S_RAW_NAMES, k) || (k == T_BITWISE_AND && !c.before_variable(x)) {}
+        else { return parens % 2 == 0 && pipes >= 1 && (k == T_VARIABLE || k == T_BITWISE_AND) }
+        x += 1
+    }
+    false
+}
+
+/// Whether an ampersand has a variable or `...` after it.
+priv fn Conv.before_variable(c: Conv, i: u64) -> bool {
+    let k = c.raw_kind(c.solid(i + 1))
+    k == T_VARIABLE || k == T_ELLIPSIS
+}
+
+/// Splits a `yield from` with a line break or a comment inside it.
+priv fn Conv.yield_from(mut c: Conv, src: [u8], i: u64) -> bool {
+    let t = c.raw[i]
+    let inner = t.start + 5
+    let from = t.end - 4
+    if !reads(src, t.start.to_u64(), "yield") { return false }
+    let blank = true
+    let simple = true
+    for x in inner.to_u64()..from.to_u64() {
+        if !is_space(src[x]) { blank = false; simple = false }
+        if src[x] != ' ' && src[x] != '\t' { simple = false }
+    }
+    if simple { return false }
+    c.emit(T_YIELD_FROM, t.start, inner)
+    if blank && c.eol.next(src, inner.to_u64(), from.to_u64()).1 {
+        c.emit_lines(src, T_WHITESPACE, inner, from)
+        c.emit(T_YIELD_FROM, from, t.end)
+        return true
+    }
+    // The comments inside go back into the queue, with the `from` after them.
+    let rest = c.raw.view_of()[(i + 1)..].to_vec()
+    c.raw.truncate(i + 1)
+    for r in lex_php(src[0..from.to_u64()], inner.to_u64()) { c.raw.push(r) }
+    c.raw.push(Raw { kind: T_YIELD_FROM, start: from, end: t.end })
+    for r in rest { c.raw.push(r) }
+    true
+}
+
+/// What the `?` at `i` is: `T_NULLABLE` or `T_INLINE_THEN`.
+priv fn Conv.question(c: Conv, i: u64) -> u8 {
+    if c.last_kind() == T_CONST { return T_NULLABLE }
+    let name = T_NONE
+    let x = i + 1
+    while x < c.raw.len() {
+        let k = c.raw[x].kind
+        if !is_empty(k) {
+            if has(S_RAW_NAMES, k) { name = k }
+            else {
+                let plain = name == T_STRING || name == T_NAME_FULLY_QUALIFIED || name == T_NAME_RELATIVE || name == T_NAME_QUALIFIED
+                if (k != T_CALLABLE && name == T_NONE) || (name == T_ARRAY && k == T_OPEN_PARENTHESIS)
+                    || (plain && (k == T_PAAMAYIM_NEKUDOTAYIM || k == T_OPEN_PARENTHESIS || k == T_COLON)) { return T_INLINE_THEN }
+                break
+            }
+        }
+        x += 1
+    }
+    if x == c.raw.len() { return T_INLINE_THEN }
+
+    let seen = T_NONE
+    let first = true
+    let y = i
+    while y > 0 {
+        y -= 1
+        let k = c.raw[y].kind
+        if k == GONE { continue }
+        if k == T_STATIC && (seen == T_PAAMAYIM_NEKUDOTAYIM || seen == T_OPEN_PARENTHESIS) { seen = k; continue }
+        if is_empty(k) { continue }
+        if first {
+            if k == T_COLON || k == T_COMMA || k == T_ATTRIBUTE_END { return T_NULLABLE }
+            first = false
+        }
+        if has(S_NULLABLE_BEFORE, k) { return T_NULLABLE }
+        if has(S_TERNARY_BEFORE, k) { return T_INLINE_THEN }
+        seen = k
+    }
+    T_NONE
+}
+
+/// Marks a `?` that opens the return type of the function at `i`.
+priv fn Conv.nullable_return(mut c: Conv, i: u64) {
+    let depth: u64 = 0
+    let x = i + 1
+    while x < c.raw.len() {
+        let k = c.raw[x].kind
+        if k == T_OPEN_PARENTHESIS { depth += 1 }
+        else if k == T_CLOSE_PARENTHESIS {
+            if depth <= 1 { break }
+            depth -= 1
+        }
+        x += 1
+    }
+    if x >= c.raw.len() { return }
+    x = c.solid(x + 1)
+    if c.raw_kind(x) == T_USE {
+        while x < c.raw.len() && c.raw[x].kind != T_CLOSE_PARENTHESIS { x += 1 }
+        x = c.solid(x + 1)
+    }
+    if c.raw_kind(x) != T_COLON { return }
+    x = c.solid(x + 1)
+    while c.raw_kind(x) == T_INLINE_THEN {
+        c.raw[x].kind = T_NULLABLE
+        x = c.solid(x + 1)
+    }
+}
+
+/// A token that keeps its kind, give or take what its surroundings say.
+priv fn Conv.plain(mut c: Conv, src: [u8], i: u64, raw: u8, last: u8, named: bool) {
+    let t = c.raw[i]
+    let kind = raw
+    if !has(S_BARE, raw) && c.eol.next(src, t.start.to_u64(), t.end.to_u64()).1 {
+        c.emit_lines(src, raw, t.start, t.end)
+        return
+    }
+    if raw == T_STRING {
+        let keep = false
+        if last == T_CONST || c.in_const {
+            if c.raw_kind(c.solid(i + 1)) == T_EQUAL {
+                keep = true
+                c.in_const = false
+            }
+        } else if named {
+            keep = true
+            if last == T_NEW && (c.raw_is(src, i, "self") || c.raw_is(src, i, "parent")) { keep = false }
+            if last == T_NS_SEPARATOR && (c.raw_is(src, i, "true") || c.raw_is(src, i, "false") || c.raw_is(src, i, "null")) {
+                let b = c.before_last()
+                if b != GONE && b != T_STRING && b != T_NAMESPACE { keep = false }
+            }
+        } else if last == T_BITWISE_AND {
+            keep = c.before_last() == T_FUNCTION
+        } else {
+            keep = c.raw_kind(c.solid(i + 1)) == T_OPEN_PARENTHESIS
+        }
+        if !keep {
+            let n = t.end - t.start
+            kind = if n == 4 {
+                if c.raw_is(src, i, "true") { T_TRUE } else if c.raw_is(src, i, "null") { T_NULL } else if c.raw_is(src, i, "self") { T_SELF } else { T_STRING }
+            } else if n == 5 && c.raw_is(src, i, "false") { T_FALSE }
+            else if n == 6 && c.raw_is(src, i, "parent") { T_PARENT }
+            else { T_STRING }
+        }
+    } else if raw == T_CURLY_OPEN {
+        kind = T_OPEN_CURLY_BRACKET
+    }
+    if kind == T_COLON && c.ternaries.len() > 0 && c.is_else(i) {
+        let _ = c.ternaries.pop() ?? 0
+        kind = T_INLINE_ELSE
+    }
+    if kind == T_ARRAY {
+        let x = c.solid(i + 1)
+        if x < c.raw.len() && c.raw[x].kind != T_OPEN_PARENTHESIS { kind = T_STRING }
+    }
+    if (kind == T_FUNCTION || kind == T_CONST) && (last == T_USE || c.in_use_group) { kind = T_STRING }
+    if kind == T_OPEN_CURLY_BRACKET && last == T_NS_SEPARATOR {
+        kind = T_OPEN_USE_GROUP
+        c.in_use_group = true
+    }
+    if c.in_use_group && kind == T_CLOSE_CURLY_BRACKET {
+        kind = T_CLOSE_USE_GROUP
+        c.in_use_group = false
+    }
+    c.emit(kind, t.start, t.end)
+}
+
+/// The non-empty raw token before `i`; 0 when there is none.
+priv fn Conv.solid_before(c: Conv, i: u64) -> u64 {
+    let x = i
+    while x > 0 {
+        x -= 1
+        if x == 0 || !is_empty(c.raw[x].kind) { break }
+    }
+    x
+}
+
+/// Whether the `:` at `i` belongs to an open `? :`.
+priv fn Conv.is_else(c: Conv, i: u64) -> bool {
+    let x = c.solid_before(i)
+    if c.raw[x].kind == T_PARAM_NAME { return false }
+    if c.raw[x].kind == T_CLOSE_PARENTHESIS {
+        let depth: u64 = 1
+        while x > 1 && depth > 0 {
+            x -= 1
+            if c.raw[x].kind == T_OPEN_PARENTHESIS { depth -= 1 }
+            else if c.raw[x].kind == T_CLOSE_PARENTHESIS { depth += 1 }
+        }
+        if depth > 0 { x = 0 }
+        while x > 0 {
+            x -= 1
+            let k = c.raw[x].kind
+            if x == 0 || !(k == T_DOC_COMMENT || k == T_COMMENT || k == T_WHITESPACE || k == T_STRING) { break }
+        }
+        let k = c.raw[x].kind
+        if k == T_FUNCTION || k == T_FN || k == T_USE { return false }
+    }
+    let q = c.ternaries[c.ternaries.len() - 1]
+    let y = i
+    while y > q {
+        let k = c.raw[y].kind
+        if k == T_CASE || k == T_DEFAULT { return false }
+        if k == T_SEMICOLON || k == T_OPEN_CURLY_BRACKET || k == T_CLOSE_CURLY_BRACKET { break }
+        y -= 1
+    }
+    true
+}

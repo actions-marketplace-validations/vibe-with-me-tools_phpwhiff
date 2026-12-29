@@ -1,0 +1,126 @@
+/// Generic.Formatting.MultipleStatementAlignment: the `=` signs of assignments below each other line up.
+namespace whiff
+
+priv struct Assignment { token: i64, var_end: i64, len: i64, column: i64, want: i64, found: i64 }
+
+const S_ALIGN_STOPS: [u64; 4] = without(S_SCOPE_OPENERS, set_of([T_CLOSURE, T_ANON_CLASS, T_OBJECT]))
+
+pub fn statement_alignment(f: File, i: i64, p: Props, mut r: Report) -> i64 { f.align(i, -1, p, mut r) + 1 }
+
+/// Whether any parentheses around token `i` belong to something, such as a function.
+pub fn File.in_owned_paren(f: File, i: i64) -> bool {
+    let n = f.nest(i)
+    while n >= 0 {
+        if f.paren_owner(f.nests[n.to_u64()].token.to_i64()) >= 0 { return true }
+        n = f.nests[n.to_u64()].up.to_i64()
+    }
+    false
+}
+
+priv fn spaces(n: i64) -> str { if n == 1 { "$n space" } else { "$n spaces" } }
+
+priv fn File.align(f: File, i: i64, until: i64, p: Props, mut r: Report) -> i64 {
+    let end = until
+    if f.nested(i) {
+        let close = f.paren_closer(f.inner_paren(i))
+        if f.line(close) == f.line(i) || f.in_owned_paren(i) { return i }
+        end = close
+    }
+    if end < 0 { end = f.n }
+    let list: Vec<Assignment> = []
+    let widest: u64 = 0
+    let line = f.line(i)
+    let stopped: i64 = -1
+    let code = i
+    let semi: i64 = -1
+    let array_end: i64 = -1
+    let done: i64 = -1
+    let x = i - 1
+    while x + 1 < end {
+        x += 1
+        let k = f.k(x)
+        if f.level(x) < f.level(i) { done = x; break }
+        if f.scope_opener(x) >= 0 && f.level(x) == f.level(i) {
+            if has(S_ALIGN_STOPS, k) { done = x; break }
+            let next = f.next_in(S_ASSIGNMENTS, x + 1, f.scope_closer(x) - 1)
+            x = if next >= 0 { f.align(next, -1, p, mut r) } else { f.scope_closer(x) }
+            code = x
+            continue
+        }
+        if x == array_end { array_end = -1 }
+        if !has(S_ASSIGNMENTS, k) {
+            let blank = f.blank(x)
+            if !blank && f.line(x) - f.line(code) > 1 && f.level(x) == f.level(i) && array_end < 0 { done = x; break }
+            if k == T_CLOSE_TAG { done = x; break }
+            if k == T_OPEN_SHORT_ARRAY && f.bracket_closer(x) >= 0 { array_end = f.bracket_closer(x) }
+            if k == T_ARRAY && f.paren_opener(x) >= 0 && f.paren_closer(f.paren_opener(x)) >= 0 { array_end = f.paren_closer(f.paren_opener(x)) }
+            if !blank {
+                code = x
+                if k == T_SEMICOLON {
+                    if f.cond(x) == f.cond(i) {
+                        if semi >= 0 && list.len() > 0 && semi > list[list.len() - 1].token { done = x; break }
+                        semi = x
+                    } else if f.level(x) < f.level(i) { done = x; break }
+                }
+            }
+            continue
+        }
+        if x != i {
+            if f.line(x) == line { continue }
+            if f.level(x) > f.level(i) {
+                x = f.align(x, -1, p, mut r)
+                code = x
+                continue
+            }
+            if array_end >= 0 {
+                x = f.align(x, array_end, p, mut r) - 1
+                array_end = -1
+                code = x
+                continue
+            }
+            if f.nested(x) {
+                let close = f.paren_closer(f.inner_paren(x))
+                if f.line(close) == f.line(x) || f.in_owned_paren(x) { done = x; break }
+                end = close
+            }
+        }
+        let name = f.code_before(x - 1)
+        let var_end = f.column(name + 1)
+        let len = if p.align_at_end { f.length(x) } else { 1 }
+        let padding: i64 = 1
+        let column = var_end + 1
+        if x != i {
+            if list.len() == 0 { done = x; break }
+            let last = list[list.len() - 1]
+            if var_end + 1 <= last.column {
+                padding = std.num.max(last.column - var_end + last.len - len, 1)
+                if padding > p.align_max_padding { stopped = x; done = x; break }
+                column = var_end + padding
+            }
+            let most = list[widest]
+            if column + len > most.column + most.len {
+                if var_end - most.var_end + len - most.len + 1 > p.align_max_padding { stopped = x; done = x; break }
+                for n in 0..list.len() {
+                    let wide = var_end - list[n].var_end + len - list[n].len + 1
+                    list[n].want = wide
+                    list[n].column = list[n].var_end + wide
+                }
+                padding = 1
+                column = var_end + 1
+            } else if padding > most.want { widest = list.len() }
+        }
+        let found: i64 = 0
+        if f.k(name + 1) == T_WHITESPACE { found = std.num.max(f.length(name + 1), 1) }
+        list.push(Assignment { token: x, var_end, len, column, want: padding, found })
+        line = f.line(x)
+    }
+    if list.len() == 0 { return i }
+    for a in list {
+        if a.found == a.want { continue }
+        let one = list.len() == 1
+        let kind = if one { "Incorrect" } else { "NotSame" }
+        let text = "Equals sign not aligned ${if one { "correctly" } else { "with surrounding assignments" }}; expected ${spaces(a.want)} but found ${spaces(a.found)}"
+        if p.align_error { r.fix(f, a.token, kind, text) } else { r.warn_fix(f, a.token, "${kind}Warning", text) }
+    }
+    if stopped >= 0 { f.align(stopped, -1, p, mut r) } else if done >= 0 { done } else { x + 1 }
+}

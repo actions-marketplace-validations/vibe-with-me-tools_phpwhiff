@@ -1,0 +1,665 @@
+/// Splits PHP source into the same tokens as PHP's own `token_get_all`, as of PHP 8.3 with
+/// `short_open_tag` off.
+namespace whiff
+
+/// One token: its kind and where its text sits in the source.
+@derive(Copy)
+pub struct Raw {
+    pub kind: u8
+    pub start: u32
+    pub end: u32
+}
+
+@derive(Copy, Eq)
+priv enum Mode { Html, Php, Property, Quotes, Backtick, Heredoc, Nowdoc, Offset, VarName, Halted }
+
+priv struct Lexer {
+    at: u64 = 0
+    mode: Mode = .Html
+    stack: Vec<Mode> = []
+    /// Labels of the open heredocs, innermost last, as spans of the source.
+    labels: Vec<(u32, u32)> = []
+    out: Vec<Raw> = []
+}
+
+priv const HIGH: u8 = 0x80
+
+@inline
+priv fn peek(src: [u8], i: u64) -> u8 { if i < src.len { src[i] } else { 0 } }
+
+@inline
+priv fn is_label_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= HIGH
+}
+
+@inline
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+@inline
+priv fn is_label(c: u8) -> bool { is_label_start(c) || is_digit(c) }
+
+@inline
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+@inline
+priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+priv fn label_end(src: [u8], from: u64) -> u64 {
+    loop (i: u64 = from) {
+        if i >= src.len || !is_label(src[i]) { break i }
+        continue(i + 1)
+    }
+}
+
+priv fn space_end(src: [u8], from: u64) -> u64 {
+    loop (i: u64 = from) {
+        if i >= src.len || !is_space(src[i]) { break i }
+        continue(i + 1)
+    }
+}
+
+/// Whether the source at `at` reads `word` in any letter case. `word` is lower case.
+priv fn reads(src: [u8], at: u64, word: str) -> bool {
+    if at + word.len() > src.len { return false }
+    for i in 0..word.len() {
+        if lower(src[at + i]) != word.byte(i) { return false }
+    }
+    true
+}
+
+priv fn Lexer.push(mut l: Lexer, kind: u8, start: u64, end: u64) {
+    l.out.push(Raw { kind, start: start.to_u32(), end: end.to_u32() })
+    l.at = end
+}
+
+priv fn Lexer.leave(mut l: Lexer) {
+    l.mode = l.stack.pop() ?? Mode.Php
+}
+
+priv fn Lexer.enter(mut l: Lexer, mode: Mode) {
+    l.stack.push(l.mode)
+    l.mode = mode
+}
+
+/// The tokens of `src`, whose texts laid end to end are `src` again.
+pub fn lex(src: [u8]) -> Vec<Raw> {
+    let l = Lexer {}
+    l.out = Vec.with_capacity<Raw>(src.len / 3 + 16)
+    while l.at < src.len {
+        match l.mode {
+            .Html => l.html(src),
+            .Php => l.php(src),
+            .Property => l.property(src),
+            .Quotes => l.quoted(src, '"'),
+            .Backtick => l.quoted(src, '`'),
+            .Heredoc => l.heredoc(src),
+            .Nowdoc => l.nowdoc(src),
+            .Offset => l.offset(src),
+            .VarName => l.var_name(src),
+            .Halted => l.push(T_INLINE_HTML, l.at, src.len),
+        }
+    }
+    l.out
+}
+
+/// The tokens of PHP code from `from` to the end of `src`.
+pub fn lex_php(src: [u8], from: u64) -> Vec<Raw> {
+    let l = Lexer { at: from, mode: .Php }
+    while l.at < src.len { l.php(src) }
+    l.out
+}
+
+priv fn Lexer.html(mut l: Lexer, src: [u8]) {
+    let start = l.at
+    let i = start
+    while i < src.len {
+        if src[i] == '<' && peek(src, i + 1) == '?' {
+            let kind = T_NONE
+            let end: u64 = 0
+            if peek(src, i + 2) == '=' {
+                kind = T_OPEN_TAG_WITH_ECHO
+                end = i + 3
+            } else if reads(src, i + 2, "php") && (i + 5 == src.len || is_space(src[i + 5])) {
+                kind = T_OPEN_TAG
+                end = i + 5
+                if end < src.len {
+                    end += if src[end] == '\r' && peek(src, end + 1) == '\n' { 2 } else { 1 }
+                }
+            } else {
+                // `<?` alone opens PHP only with `short_open_tag` on; both php.ini files that
+                // ship with PHP turn it off.
+                i += 2
+                continue
+            }
+            if i > start { l.push(T_INLINE_HTML, start, i) }
+            l.push(kind, i, end)
+            l.mode = .Php
+            return
+        }
+        i += 1
+    }
+    l.push(T_INLINE_HTML, start, src.len)
+}
+
+priv fn Lexer.php(mut l: Lexer, src: [u8]) {
+    let s = l.at
+    let c = src[s]
+    let n = peek(src, s + 1)
+    if is_space(c) {
+        l.push(T_WHITESPACE, s, space_end(src, s))
+    } else if c == '$' && is_label_start(n) {
+        l.push(T_VARIABLE, s, label_end(src, s + 1))
+    } else if (c == 'b' || c == 'B') && (n == '\'' || n == '"' || (n == '<' && heredoc_open(src, s + 1) is .Some(_))) {
+        if n == '\'' { l.single(src, s, s + 1) }
+        else if n == '"' { l.double(src, s, s + 1) }
+        else { l.open_heredoc(src, s, s + 1) }
+    } else if is_label_start(c) {
+        l.word(src, s)
+    } else if is_digit(c) || (c == '.' && is_digit(n)) {
+        l.number(src, s)
+    } else if c == '\'' {
+        l.single(src, s, s)
+    } else if c == '"' {
+        l.double(src, s, s)
+    } else if c == '\\' && is_label_start(n) {
+        l.push(T_NAME_FULLY_QUALIFIED, s, qualified_end(src, s))
+    } else if c == '#' && n == '[' {
+        l.push(T_ATTRIBUTE, s, s + 2)
+    } else if c == '#' || (c == '/' && n == '/') {
+        l.push(T_COMMENT, s, line_comment_end(src, s))
+    } else if c == '/' && n == '*' {
+        let doc = peek(src, s + 2) == '*' && is_space(peek(src, s + 3)) && s + 3 < src.len
+        l.push(if doc { T_DOC_COMMENT } else { T_COMMENT }, s, block_comment_end(src, s + 2))
+    } else if c == '?' && n == '>' {
+        let end = s + 2
+        if peek(src, end) == '\n' { end += 1 }
+        else if peek(src, end) == '\r' { end += if peek(src, end + 1) == '\n' { 2 } else { 1 } }
+        l.push(T_CLOSE_TAG, s, end)
+        l.mode = .Html
+    } else if c == '`' {
+        l.push(T_BACKTICK, s, s + 1)
+        l.enter(.Backtick)
+    } else if c == '<' && n == '<' && heredoc_open(src, s) is .Some(_) {
+        l.open_heredoc(src, s, s)
+    } else if c == '(' {
+        l.paren(src, s)
+    } else if c == '{' {
+        l.enter(.Php)
+        l.push(T_OPEN_CURLY_BRACKET, s, s + 1)
+    } else if c == '}' {
+        if l.stack.len() > 0 { l.leave() }
+        l.push(T_CLOSE_CURLY_BRACKET, s, s + 1)
+    } else {
+        l.operator(src, s, c, n)
+    }
+}
+
+priv fn line_comment_end(src: [u8], from: u64) -> u64 {
+    loop (i: u64 = from) {
+        if i >= src.len || src[i] == '\n' || src[i] == '\r' || (src[i] == '?' && peek(src, i + 1) == '>') { break i }
+        continue(i + 1)
+    }
+}
+
+priv fn block_comment_end(src: [u8], from: u64) -> u64 {
+    loop (i: u64 = from) {
+        if i >= src.len { break src.len }
+        if src[i] == '*' && peek(src, i + 1) == '/' { break i + 2 }
+        continue(i + 1)
+    }
+}
+
+/// The end of a name that may hold backslashes, each followed by a label.
+priv fn qualified_end(src: [u8], from: u64) -> u64 {
+    loop (i: u64 = from) {
+        let next = if peek(src, i) == '\\' && is_label_start(peek(src, i + 1)) { label_end(src, i + 1) } else { i }
+        if next == i { break i }
+        continue(next)
+    }
+}
+
+priv fn Lexer.word(mut l: Lexer, src: [u8], s: u64) {
+    let e = label_end(src, s)
+    if peek(src, e) == '\\' && is_label_start(peek(src, e + 1)) {
+        let relative = e - s == 9 && reads(src, s, "namespace")
+        l.push(if relative { T_NAME_RELATIVE } else { T_NAME_QUALIFIED }, s, qualified_end(src, e))
+        return
+    }
+    let kind = keyword(src, s, e)
+    if kind == T_YIELD {
+        let f = skip_blank(src, e)
+        if f > e && reads(src, f, "from") && !is_label(peek(src, f + 4)) {
+            l.push(T_YIELD_FROM, s, f + 4)
+            return
+        }
+    } else if kind == T_ENUM && !enum_follows(src, e) {
+        kind = T_STRING
+    }
+    l.push(kind, s, e)
+    if kind == T_HALT_COMPILER { l.halt(src) }
+}
+
+/// Everything after `__halt_compiler();` is data.
+priv fn Lexer.halt(mut l: Lexer, src: [u8]) {
+    let left: u64 = 3
+    while l.at < src.len && left > 0 && l.mode == Mode.Php {
+        let before = l.out.len()
+        l.php(src)
+        if l.out.len() > before {
+            let k = l.out[l.out.len() - 1].kind
+            if k == T_WHITESPACE || k == T_COMMENT || k == T_DOC_COMMENT || k == T_OPEN_TAG { continue }
+            left -= 1
+        }
+    }
+    l.mode = .Halted
+}
+
+/// Past any white space and comments.
+priv fn skip_blank(src: [u8], from: u64) -> u64 {
+    loop (i: u64 = from) {
+        let c = peek(src, i)
+        let n = peek(src, i + 1)
+        let next = if i >= src.len { i }
+            else if is_space(c) { space_end(src, i) }
+            else if (c == '#' && n != '[') || (c == '/' && n == '/') { line_comment_end(src, i) }
+            else if c == '/' && n == '*' { block_comment_end(src, i + 2) }
+            else { i }
+        if next == i { break i }
+        continue(next)
+    }
+}
+
+/// `enum` is a keyword only before a name that doesn't start with `extends` or `implements`.
+priv fn enum_follows(src: [u8], e: u64) -> bool {
+    let i = skip_blank(src, e)
+    i > e && is_label_start(peek(src, i)) && !reads(src, i, "extends") && !reads(src, i, "implements")
+}
+
+priv fn keyword(src: [u8], s: u64, e: u64) -> u8 {
+    let n = e - s
+    if n < 2 || n > 15 { return T_STRING }
+    let buf: [u8; 16] = [0; 16]
+    for i in 0..n {
+        if src[s + i] >= HIGH { return T_STRING }
+        buf[i] = lower(src[s + i])
+    }
+    let w = std.text.from_utf8_slice(buf[0..n]) ?? ""
+    match w {
+        "abstract" => T_ABSTRACT, "and" => T_LOGICAL_AND, "array" => T_ARRAY, "as" => T_AS,
+        "break" => T_BREAK, "callable" => T_CALLABLE, "case" => T_CASE, "catch" => T_CATCH,
+        "class" => T_CLASS, "clone" => T_CLONE, "const" => T_CONST, "continue" => T_CONTINUE,
+        "declare" => T_DECLARE, "default" => T_DEFAULT, "do" => T_DO, "echo" => T_ECHO,
+        "else" => T_ELSE, "elseif" => T_ELSEIF, "empty" => T_EMPTY, "enddeclare" => T_ENDDECLARE,
+        "endfor" => T_ENDFOR, "endforeach" => T_ENDFOREACH, "endif" => T_ENDIF,
+        "endswitch" => T_ENDSWITCH, "endwhile" => T_ENDWHILE, "enum" => T_ENUM, "eval" => T_EVAL,
+        "exit" | "die" => T_EXIT, "extends" => T_EXTENDS, "final" => T_FINAL,
+        "finally" => T_FINALLY, "fn" => T_FN, "for" => T_FOR, "foreach" => T_FOREACH,
+        "function" => T_FUNCTION, "global" => T_GLOBAL, "goto" => T_GOTO, "if" => T_IF,
+        "implements" => T_IMPLEMENTS, "include" => T_INCLUDE, "include_once" => T_INCLUDE_ONCE,
+        "instanceof" => T_INSTANCEOF, "insteadof" => T_INSTEADOF, "interface" => T_INTERFACE,
+        "isset" => T_ISSET, "list" => T_LIST, "match" => T_MATCH, "namespace" => T_NAMESPACE,
+        "new" => T_NEW, "or" => T_LOGICAL_OR, "print" => T_PRINT, "private" => T_PRIVATE,
+        "protected" => T_PROTECTED, "public" => T_PUBLIC, "readonly" => T_READONLY,
+        "require" => T_REQUIRE, "require_once" => T_REQUIRE_ONCE, "return" => T_RETURN,
+        "static" => T_STATIC, "switch" => T_SWITCH, "throw" => T_THROW, "trait" => T_TRAIT,
+        "try" => T_TRY, "unset" => T_UNSET, "use" => T_USE, "var" => T_VAR, "while" => T_WHILE,
+        "xor" => T_LOGICAL_XOR, "yield" => T_YIELD, "__class__" => T_CLASS_C, "__dir__" => T_DIR,
+        "__file__" => T_FILE, "__function__" => T_FUNC_C, "__halt_compiler" => T_HALT_COMPILER,
+        "__line__" => T_LINE, "__method__" => T_METHOD_C, "__namespace__" => T_NS_C,
+        "__trait__" => T_TRAIT_C,
+        _ => T_STRING,
+    }
+}
+
+/// Past digits that pass `ok`, with single underscores between them.
+priv fn digits_end(src: [u8], from: u64, base: u8) -> u64 {
+    loop (i: u64 = from) {
+        let c = peek(src, i)
+        if in_base(c, base) { continue(i + 1) }
+        if c == '_' && i > from && in_base(peek(src, i + 1), base) { continue(i + 1) }
+        break i
+    }
+}
+
+@inline
+priv fn in_base(c: u8, base: u8) -> bool {
+    if base == 16 { is_digit(c) || (lower(c) >= 'a' && lower(c) <= 'f') } else { c >= '0' && c < '0' + base }
+}
+
+priv fn Lexer.number(mut l: Lexer, src: [u8], s: u64) {
+    let c = src[s]
+    let p = lower(peek(src, s + 1))
+    let base: u8 = if c != '0' { 10 } else if p == 'x' { 16 } else if p == 'b' { 2 } else if p == 'o' { 8 } else { 10 }
+    if base != 10 && in_base(peek(src, s + 2), base) {
+        let e = digits_end(src, s + 2, base)
+        l.push(if overflows(src, s + 2, e, base) { T_DNUMBER } else { T_LNUMBER }, s, e)
+        return
+    }
+    let e = digits_end(src, s, 10)
+    let float = false
+    if peek(src, e) == '.' {
+        let f = digits_end(src, e + 1, 10)
+        // `1.` is a float, and so is `1.5`; `1...$x` is not.
+        if f > e + 1 || e > s {
+            e = f
+            float = true
+        }
+    }
+    if lower(peek(src, e)) == 'e' {
+        let sign = if peek(src, e + 1) == '+' || peek(src, e + 1) == '-' { 1 } else { 0 }
+        if is_digit(peek(src, e + 1 + sign)) {
+            e = digits_end(src, e + 1 + sign, 10)
+            float = true
+        }
+    }
+    let octal = !float && c == '0' && e - s > 1
+    let big = !float && overflows(src, s, e, if octal { 8 } else { 10 })
+    l.push(if float || big { T_DNUMBER } else { T_LNUMBER }, s, e)
+}
+
+/// Whether the digits hold more than PHP's 64-bit integer does.
+priv fn overflows(src: [u8], s: u64, e: u64, base: u8) -> bool {
+    let limit = std.i64.MAX.to_u64()
+    let b = base.to_u64()
+    let v: u64 = 0
+    for i in s..e {
+        let c = lower(src[i])
+        if c == '_' { continue }
+        let d = if c >= 'a' { (c - 'a').to_u64() + 10 } else { (c - '0').to_u64() }
+        if v > (limit - d) / b { return true }
+        v = v * b + d
+    }
+    false
+}
+
+/// A single-quoted string that starts at `q`, after an optional `b`.
+priv fn Lexer.single(mut l: Lexer, src: [u8], s: u64, q: u64) {
+    let i = q + 1
+    while i < src.len {
+        if src[i] == '\\' { i += 2; continue }
+        if src[i] == '\'' {
+            l.push(T_CONSTANT_ENCAPSED_STRING, s, i + 1)
+            return
+        }
+        i += 1
+    }
+    l.push(T_ENCAPSED_AND_WHITESPACE, s, src.len)
+}
+
+@inline
+priv fn interpolates(src: [u8], i: u64) -> bool {
+    let c = src[i]
+    let n = peek(src, i + 1)
+    (c == '$' && (is_label_start(n) || n == '{')) || (c == '{' && n == '$')
+}
+
+priv fn Lexer.double(mut l: Lexer, src: [u8], s: u64, q: u64) {
+    let i = q + 1
+    while i < src.len {
+        let c = src[i]
+        if c == '\\' { i += 2; continue }
+        if c == '"' {
+            l.push(T_CONSTANT_ENCAPSED_STRING, s, i + 1)
+            return
+        }
+        if interpolates(src, i) { break }
+        i += 1
+    }
+    l.push(T_DOUBLE_QUOTED_STRING, s, q + 1)
+    l.enter(.Quotes)
+}
+
+/// `$name`, with the `[` or `->name` that may follow it in a string.
+priv fn Lexer.in_string(mut l: Lexer, src: [u8]) {
+    let s = l.at
+    let n = peek(src, s + 1)
+    if src[s] == '{' {
+        l.push(T_CURLY_OPEN, s, s + 1)
+        l.enter(.Php)
+    } else if n == '{' {
+        l.push(T_DOLLAR_OPEN_CURLY_BRACES, s, s + 2)
+        l.enter(.VarName)
+    } else {
+        let e = label_end(src, s + 1)
+        l.push(T_VARIABLE, s, e)
+        if peek(src, e) == '[' {
+            l.enter(.Offset)
+        } else if (peek(src, e) == '-' && peek(src, e + 1) == '>' && is_label_start(peek(src, e + 2)))
+            || (peek(src, e) == '?' && peek(src, e + 1) == '-' && peek(src, e + 2) == '>' && is_label_start(peek(src, e + 3))) {
+            l.enter(.Property)
+        }
+    }
+}
+
+priv fn Lexer.quoted(mut l: Lexer, src: [u8], quote: u8) {
+    let s = l.at
+    if src[s] == quote {
+        l.push(if quote == '"' { T_DOUBLE_QUOTED_STRING } else { T_BACKTICK }, s, s + 1)
+        l.leave()
+        return
+    }
+    if interpolates(src, s) {
+        l.in_string(src)
+        return
+    }
+    let i = s
+    while i < src.len {
+        let c = src[i]
+        if c == '\\' { i += 2; continue }
+        if c == quote || interpolates(src, i) { break }
+        i += 1
+    }
+    l.push(T_ENCAPSED_AND_WHITESPACE, s, std.num.min(i, src.len))
+}
+
+/// The label and end of the opening line of a heredoc at `at`: start, end, whether it is a
+/// nowdoc, and where the text starts.
+priv fn heredoc_open(src: [u8], at: u64) -> Option<(u64, u64, bool, u64)> {
+    if peek(src, at) != '<' || peek(src, at + 1) != '<' || peek(src, at + 2) != '<' { return .None }
+    let i = at + 3
+    while peek(src, i) == ' ' || peek(src, i) == '\t' { i += 1 }
+    let q = peek(src, i)
+    let quoted = q == '\'' || q == '"'
+    let s = if quoted { i + 1 } else { i }
+    if !is_label_start(peek(src, s)) { return .None }
+    let e = label_end(src, s)
+    let j = e
+    if quoted {
+        if peek(src, j) != q { return .None }
+        j += 1
+    }
+    if peek(src, j) == '\r' { j += if peek(src, j + 1) == '\n' { 2 } else { 1 } }
+    else if peek(src, j) == '\n' { j += 1 }
+    else { return .None }
+    .Some((s, e, q == '\'', j))
+}
+
+priv fn Lexer.open_heredoc(mut l: Lexer, src: [u8], s: u64, at: u64) {
+    if heredoc_open(src, at) is .Some(open) {
+        let (from, to, now, body) = open
+        l.labels.push((from.to_u32(), to.to_u32()))
+        l.push(T_START_HEREDOC, s, body)
+        l.enter(if now { .Nowdoc } else { .Heredoc })
+        // An empty body: the closing label is on the next line.
+        if l.closes(src, body) is .Some(end) { l.close_heredoc(body, end) }
+    }
+}
+
+/// Where the closing label of the innermost heredoc ends, when the line at `at` opens with it.
+priv fn Lexer.closes(l: Lexer, src: [u8], at: u64) -> Option<u64> {
+    if l.labels.len() == 0 { return .None }
+    let (from, to) = l.labels[l.labels.len() - 1]
+    let n = (to - from).to_u64()
+    let i = at
+    while peek(src, i) == ' ' || peek(src, i) == '\t' { i += 1 }
+    if i + n > src.len { return .None }
+    for k in 0..n {
+        if src[i + k] != src[from.to_u64() + k] { return .None }
+    }
+    if is_label(peek(src, i + n)) { return .None }
+    .Some(i + n)
+}
+
+priv fn Lexer.close_heredoc(mut l: Lexer, s: u64, e: u64) {
+    l.push(T_END_HEREDOC, s, e)
+    let _ = l.labels.pop() ?? (0, 0)
+    l.leave()
+}
+
+@inline
+priv fn starts_line(src: [u8], i: u64) -> bool {
+    i > 0 && (src[i - 1] == '\n' || (src[i - 1] == '\r' && peek(src, i) != '\n'))
+}
+
+priv fn Lexer.heredoc(mut l: Lexer, src: [u8]) {
+    let s = l.at
+    if starts_line(src, s) && l.closes(src, s) is .Some(end) {
+        l.close_heredoc(s, end)
+        return
+    }
+    if interpolates(src, s) {
+        l.in_string(src)
+        return
+    }
+    let i = s
+    while i < src.len {
+        if i > s && starts_line(src, i) && l.closes(src, i) is .Some(_) { break }
+        let c = src[i]
+        if c == '\\' && peek(src, i + 1) != '\n' && peek(src, i + 1) != '\r' { i += 2; continue }
+        if interpolates(src, i) { break }
+        i += 1
+    }
+    l.push(T_ENCAPSED_AND_WHITESPACE, s, std.num.min(i, src.len))
+}
+
+priv fn Lexer.nowdoc(mut l: Lexer, src: [u8]) {
+    let s = l.at
+    let i = s
+    while i < src.len {
+        if starts_line(src, i) && l.closes(src, i) is .Some(end) {
+            if i > s { l.push(T_ENCAPSED_AND_WHITESPACE, s, i) }
+            l.close_heredoc(i, end)
+            return
+        }
+        i += 1
+    }
+    l.push(T_ENCAPSED_AND_WHITESPACE, s, src.len)
+}
+
+/// Inside `$name[...]` in a string.
+priv fn Lexer.offset(mut l: Lexer, src: [u8]) {
+    let s = l.at
+    let c = src[s]
+    if c == ']' {
+        l.push(T_CLOSE_SQUARE_BRACKET, s, s + 1)
+        l.leave()
+    } else if c == '[' {
+        l.push(T_OPEN_SQUARE_BRACKET, s, s + 1)
+    } else if c == '$' && is_label_start(peek(src, s + 1)) {
+        l.push(T_VARIABLE, s, label_end(src, s + 1))
+    } else if is_label_start(c) {
+        l.push(T_STRING, s, label_end(src, s))
+    } else if is_digit(c) {
+        let p = lower(peek(src, s + 1))
+        let base: u8 = if c != '0' { 10 } else if p == 'x' { 16 } else if p == 'b' { 2 } else if p == 'o' { 8 } else { 10 }
+        let from = if base != 10 && in_base(peek(src, s + 2), base) { s + 2 } else { base = 10; s }
+        l.push(T_NUM_STRING, s, digits_end(src, from, base))
+    } else if c == '-' {
+        l.push(T_MINUS, s, s + 1)
+    } else {
+        // Not an offset after all: PHP marks the place with an empty piece and gives the rest back to the string.
+        l.leave()
+        l.push(T_ENCAPSED_AND_WHITESPACE, s, if is_space(c) || c == '\\' || c == '\'' || c == '#' { s } else { s + 1 })
+    }
+}
+
+/// Just past `${` in a string.
+priv fn Lexer.var_name(mut l: Lexer, src: [u8]) {
+    let s = l.at
+    let e = if is_label_start(src[s]) { label_end(src, s) } else { s }
+    l.mode = .Php
+    if e > s && (peek(src, e) == '[' || peek(src, e) == '}') { l.push(T_STRING_VARNAME, s, e) }
+}
+
+/// After `->`: a name here is never a keyword.
+priv fn Lexer.property(mut l: Lexer, src: [u8]) {
+    let s = l.at
+    let c = src[s]
+    if is_space(c) {
+        l.push(T_WHITESPACE, s, space_end(src, s))
+    } else if c == '-' && peek(src, s + 1) == '>' {
+        l.push(T_OBJECT_OPERATOR, s, s + 2)
+    } else if c == '?' && peek(src, s + 1) == '-' && peek(src, s + 2) == '>' {
+        l.push(T_NULLSAFE_OBJECT_OPERATOR, s, s + 3)
+    } else {
+        l.leave()
+        if is_label_start(c) { l.push(T_STRING, s, label_end(src, s)) }
+    }
+}
+
+/// `(`, or a cast such as `( int )`.
+priv fn Lexer.paren(mut l: Lexer, src: [u8], s: u64) {
+    let i = s + 1
+    while peek(src, i) == ' ' || peek(src, i) == '\t' { i += 1 }
+    let e = i
+    while (lower(peek(src, e)) >= 'a' && lower(peek(src, e)) <= 'z') && e < src.len { e += 1 }
+    let j = e
+    while peek(src, j) == ' ' || peek(src, j) == '\t' { j += 1 }
+    if e > i && e - i < 8 && peek(src, j) == ')' {
+        let buf: [u8; 8] = [0; 8]
+        for k in 0..(e - i) { buf[k] = lower(src[i + k]) }
+        let kind = match std.text.from_utf8_slice(buf[0..(e - i)]) ?? "" {
+            "int" | "integer" => T_INT_CAST,
+            "double" | "float" | "real" => T_DOUBLE_CAST,
+            "string" | "binary" => T_STRING_CAST,
+            "array" => T_ARRAY_CAST,
+            "object" => T_OBJECT_CAST,
+            "bool" | "boolean" => T_BOOL_CAST,
+            "unset" => T_UNSET_CAST,
+            _ => T_NONE,
+        }
+        if kind != T_NONE {
+            l.push(kind, s, j + 1)
+            return
+        }
+    }
+    l.push(T_OPEN_PARENTHESIS, s, s + 1)
+}
+
+priv fn Lexer.operator(mut l: Lexer, src: [u8], s: u64, c: u8, n: u8) {
+    let m = peek(src, s + 2)
+    let (kind, len): (u8, u64) = match c {
+        ')' => (T_CLOSE_PARENTHESIS, 1),
+        '[' => (T_OPEN_SQUARE_BRACKET, 1),
+        ']' => (T_CLOSE_SQUARE_BRACKET, 1),
+        ';' => (T_SEMICOLON, 1),
+        ',' => (T_COMMA, 1),
+        '~' => (T_BITWISE_NOT, 1),
+        '@' => (T_ASPERAND, 1),
+        '$' => (T_DOLLAR, 1),
+        '\\' => (T_NS_SEPARATOR, 1),
+        '=' => if n == '=' { if m == '=' { (T_IS_IDENTICAL, 3) } else { (T_IS_EQUAL, 2) } }
+            else if n == '>' { (T_DOUBLE_ARROW, 2) } else { (T_EQUAL, 1) },
+        '!' => if n == '=' { if m == '=' { (T_IS_NOT_IDENTICAL, 3) } else { (T_IS_NOT_EQUAL, 2) } } else { (T_BOOLEAN_NOT, 1) },
+        '<' => if n == '=' { if m == '>' { (T_SPACESHIP, 3) } else { (T_IS_SMALLER_OR_EQUAL, 2) } }
+            else if n == '>' { (T_IS_NOT_EQUAL, 2) }
+            else if n == '<' { if m == '=' { (T_SL_EQUAL, 3) } else { (T_SL, 2) } } else { (T_LESS_THAN, 1) },
+        '>' => if n == '=' { (T_IS_GREATER_OR_EQUAL, 2) }
+            else if n == '>' { if m == '=' { (T_SR_EQUAL, 3) } else { (T_SR, 2) } } else { (T_GREATER_THAN, 1) },
+        '+' => if n == '+' { (T_INC, 2) } else if n == '=' { (T_PLUS_EQUAL, 2) } else { (T_PLUS, 1) },
+        '-' => if n == '-' { (T_DEC, 2) } else if n == '=' { (T_MINUS_EQUAL, 2) } else if n == '>' { (T_OBJECT_OPERATOR, 2) } else { (T_MINUS, 1) },
+        '*' => if n == '*' { if m == '=' { (T_POW_EQUAL, 3) } else { (T_POW, 2) } } else if n == '=' { (T_MUL_EQUAL, 2) } else { (T_MULTIPLY, 1) },
+        '/' => if n == '=' { (T_DIV_EQUAL, 2) } else { (T_DIVIDE, 1) },
+        '%' => if n == '=' { (T_MOD_EQUAL, 2) } else { (T_MODULUS, 1) },
+        '.' => if n == '.' && m == '.' { (T_ELLIPSIS, 3) } else if n == '=' { (T_CONCAT_EQUAL, 2) } else { (T_STRING_CONCAT, 1) },
+        '&' => if n == '&' { (T_BOOLEAN_AND, 2) } else if n == '=' { (T_AND_EQUAL, 2) } else { (T_BITWISE_AND, 1) },
+        '|' => if n == '|' { (T_BOOLEAN_OR, 2) } else if n == '=' { (T_OR_EQUAL, 2) } else { (T_BITWISE_OR, 1) },
+        '^' => if n == '=' { (T_XOR_EQUAL, 2) } else { (T_BITWISE_XOR, 1) },
+        ':' => if n == ':' { (T_PAAMAYIM_NEKUDOTAYIM, 2) } else { (T_COLON, 1) },
+        '?' => if n == '-' && m == '>' { (T_NULLSAFE_OBJECT_OPERATOR, 3) }
+            else if n == '?' { if m == '=' { (T_COALESCE_EQUAL, 3) } else { (T_COALESCE, 2) } } else { (T_INLINE_THEN, 1) },
+        _ => (T_BAD_CHARACTER, 1),
+    }
+    l.push(kind, s, s + len)
+    if kind == T_OBJECT_OPERATOR || kind == T_NULLSAFE_OBJECT_OPERATOR { l.enter(.Property) }
+}

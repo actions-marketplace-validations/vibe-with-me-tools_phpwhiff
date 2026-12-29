@@ -1,0 +1,581 @@
+/// Small files, and what PHP_CodeSniffer says about them. Written by tools/gen_golden.py from the folder `tests`.
+namespace whiff
+
+priv fn found_in(src: str, standard: str) -> Vec<str> needs { std.sys.Fs } fails { Trouble } {
+    let o = Options {}
+    let rules = Rules.new()
+    let names = rules.standard(standard, mut o)?
+    rules.finish(names, o)?
+    let out: Vec<str> = []
+    let results = [check_source("/code.php", bytes_of(src).to_vec(), rules, o)].to_vec()
+    settle_classes(mut results)
+    for m in results[0].messages {
+        let level = if m.level == Level.Error { "error" } else { "warning" }
+        out.push("${m.line}:${m.column} $level ${if m.fixable { "x" } else { "-" }} ${m.source} ${m.text}")
+    }
+    out
+}
+
+test "PSR12 a_class.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\nnamespace Shop;\nuse Shop\\Tax\\Rate as R;\nuse \\Shop\\Tax\\Table;\n\nabstract class cart extends Base implements \\Countable,Loggable{\n\tuse Dated;\n    var $$items = [], $$total;\n    const LIMIT = 10;\n    public static $$Shared=NULL;\n\n    function Add_item( $$item,$$count=1 , array $$options = array() ):?int{\n        if($$count>self::LIMIT){ return NULL; }\n        else if ($$item) {\n            $$this -> items[]=$$item;\n        }\n        for($$i=0;$$i<$$count;$$i++) $$this->total+=$$item->price;\n        foreach($$options as $$k=>$$v){\n            echo $$k ;\n        }\n\n    }\n\n    static public final function build() { return new self; }\n}\n", "PSR12")? }
+    let want: Vec<str> = [
+        "1:1 error x PSR12.Files.FileHeader.SpacingAfterBlock Header blocks must be separated by a single blank line",
+        "2:15 error x PSR12.Files.FileHeader.SpacingAfterBlock Header blocks must be separated by a single blank line",
+        "4:5 error x PSR12.Files.ImportStatement.LeadingSlash Import statements must not begin with a leading backslash",
+        "6:16 error - Squiz.Classes.ValidClassName.NotCamelCaps Class name \"cart\" is not in PascalCase format",
+        "6:64 error x PSR2.Classes.ClassDeclaration.OpenBraceNewLine Opening brace of a class must be on the line after the definition",
+        "7:1 error x Generic.WhiteSpace.DisallowTabIndent.TabsUsed Spaces must be used to indent lines; tabs are not allowed",
+        "7:14 error x PSR12.Traits.UseDeclaration.NoBlankLineAfterUse There must be a blank line following the last trait import statement",
+        "8:9 error - PSR2.Classes.PropertyDeclaration.VarUsed The var keyword must not be used to declare a property",
+        "8:9 error - PSR2.Classes.PropertyDeclaration.Multiple There must not be more than one property declared per statement",
+        "8:9 error - PSR2.Classes.PropertyDeclaration.ScopeMissing Visibility must be declared on property \"$$items\"",
+        "9:5 warning - PSR12.Properties.ConstantVisibility.NotFound Visibility must be declared on all constants if your project supports PHP 7.1 or later",
+        "10:26 error x PSR12.Operators.OperatorSpacing.NoSpaceBefore Expected at least 1 space before \"=\"; 0 found",
+        "10:26 error x PSR12.Operators.OperatorSpacing.NoSpaceAfter Expected at least 1 space after \"=\"; 0 found",
+        "10:27 error x Generic.PHP.LowerCaseConstant.Found TRUE, FALSE and NULL must be lowercase; expected \"null\" but found \"NULL\"",
+        "12:5 error - PSR1.Methods.CamelCapsMethodName.NotCamelCaps Method name \"cart::Add_item\" is not in camel caps format",
+        "12:5 error - Squiz.Scope.MethodScope.Missing Visibility must be declared on method \"Add_item\"",
+        "12:22 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpacingAfterOpen Expected 0 spaces after opening parenthesis; 1 found",
+        "12:29 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.NoSpaceBeforeArg Expected 1 space between comma and argument \"$$count\"; 0 found",
+        "12:36 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceBeforeEquals Incorrect spacing between argument \"$$count\" and equals sign; expected 1 but found 0",
+        "12:36 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceAfterEquals Incorrect spacing between default value and equals sign for argument \"$$count\"; expected 1 but found 0",
+        "12:39 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceBeforeComma Expected 0 spaces between argument \"$$count\" and comma; 1 found",
+        "12:66 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpacingBeforeClose Expected 0 spaces before closing parenthesis; 1 found",
+        "12:68 error x PSR12.Functions.ReturnTypeDeclaration.SpaceBeforeReturnType There must be a single space between the colon and type in a return type declaration",
+        "12:72 error x Squiz.Functions.MultiLineFunctionDeclaration.BraceOnSameLine Opening brace should be on a new line",
+        "13:9 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after IF keyword; 0 found",
+        "13:18 error x PSR12.Operators.OperatorSpacing.NoSpaceBefore Expected at least 1 space before \">\"; 0 found",
+        "13:18 error x PSR12.Operators.OperatorSpacing.NoSpaceAfter Expected at least 1 space after \">\"; 0 found",
+        "13:30 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseParenthesis Expected 1 space after closing parenthesis; found 0",
+        "13:31 error x Squiz.ControlStructures.ControlSignature.NewlineAfterOpenBrace Newline required after opening brace",
+        "13:40 error x Generic.PHP.LowerCaseConstant.Found TRUE, FALSE and NULL must be lowercase; expected \"null\" but found \"NULL\"",
+        "13:46 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+        "13:46 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseBrace Expected 1 space after closing brace; newline found",
+        "14:9 warning x PSR2.ControlStructures.ElseIfDeclaration.NotAllowed Usage of ELSE IF is discouraged; use ELSEIF instead",
+        "15:29 error x PSR12.Operators.OperatorSpacing.NoSpaceBefore Expected at least 1 space before \"=\"; 0 found",
+        "15:29 error x PSR12.Operators.OperatorSpacing.NoSpaceAfter Expected at least 1 space after \"=\"; 0 found",
+        "17:9 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after FOR keyword; 0 found",
+        "17:9 error x Generic.ControlStructures.InlineControlStructure.NotAllowed Inline control structures are not allowed",
+        "17:15 error x PSR12.Operators.OperatorSpacing.NoSpaceBefore Expected at least 1 space before \"=\"; 0 found",
+        "17:15 error x PSR12.Operators.OperatorSpacing.NoSpaceAfter Expected at least 1 space after \"=\"; 0 found",
+        "17:17 error x Squiz.ControlStructures.ForLoopDeclaration.NoSpaceAfterFirst Expected 1 space after first semicolon of FOR loop; 0 found",
+        "17:20 error x PSR12.Operators.OperatorSpacing.NoSpaceBefore Expected at least 1 space before \"<\"; 0 found",
+        "17:20 error x PSR12.Operators.OperatorSpacing.NoSpaceAfter Expected at least 1 space after \"<\"; 0 found",
+        "17:27 error x Squiz.ControlStructures.ForLoopDeclaration.NoSpaceAfterSecond Expected 1 space after second semicolon of FOR loop; 0 found",
+        "17:46 error x PSR12.Operators.OperatorSpacing.NoSpaceBefore Expected at least 1 space before \"+=\"; 0 found",
+        "17:46 error x PSR12.Operators.OperatorSpacing.NoSpaceAfter Expected at least 1 space after \"+=\"; 0 found",
+        "18:9 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after FOREACH keyword; 0 found",
+        "18:9 error x Squiz.ControlStructures.ForEachLoopDeclaration.NoSpaceBeforeArrow Expected 1 space before \"=>\"; 0 found",
+        "18:9 error x Squiz.ControlStructures.ForEachLoopDeclaration.NoSpaceAfterArrow Expected 1 space after \"=>\"; 0 found",
+        "18:31 error x PSR12.Operators.OperatorSpacing.NoSpaceBefore Expected at least 1 space before \"=>\"; 0 found",
+        "18:31 error x PSR12.Operators.OperatorSpacing.NoSpaceAfter Expected at least 1 space after \"=>\"; 0 found",
+        "18:35 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseParenthesis Expected 1 space after closing parenthesis; found 0",
+        "22:5 error x PSR2.Methods.FunctionClosingBrace.SpacingBeforeClose Function closing brace must go on the next line following the body; found 1 blank lines before brace",
+        "24:5 error x PSR2.Methods.MethodDeclaration.StaticBeforeVisibility The static declaration must come after the visibility declaration",
+        "24:19 error x PSR2.Methods.MethodDeclaration.FinalAfterVisibility The final declaration must precede the visibility declaration",
+        "24:42 error x Squiz.Functions.MultiLineFunctionDeclaration.BraceOnSameLine Opening brace should be on a new line",
+        "24:42 error x Squiz.Functions.MultiLineFunctionDeclaration.ContentAfterBrace Opening brace must be the last content on the line",
+        "24:51 error x PSR12.Classes.ClassInstantiation.MissingParentheses Parentheses must be used when instantiating a new class",
+        "24:61 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR12 b_calls.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\n\ndeclare(strict_types=1);\nnamespace App\\Http;\n\nuse App\\Models\\User;\nuse function strlen;\n\nclass Controller\n{\n    public function index(\n        Request $$request,\n        ?User $$user = null\n    ): array\n    {\n        $$x = $$request->input( 'q' , 'default');\n        $$list = array_map(function($$row) use($$user) {\n            return (int)$$row->id;\n        }, $$x);\n        return $$this->render('users', [\n            'a' => $$x,\n        ], $$list,\n            true);\n    }\n}\n", "PSR12")? }
+    let want: Vec<str> = [
+        "3:24 error x PSR12.Files.FileHeader.SpacingAfterBlock Header blocks must be separated by a single blank line",
+        "6:20 error x PSR12.Files.FileHeader.SpacingAfterBlock Header blocks must be separated by a single blank line",
+        "15:5 error x Squiz.Functions.MultiLineFunctionDeclaration.NewlineBeforeOpenBrace The closing parenthesis and the opening brace of a multi-line function declaration must be on the same line",
+        "16:24 error x PSR2.Methods.FunctionCallSignature.SpaceAfterOpenBracket Space after opening parenthesis of function call prohibited",
+        "16:35 error x Generic.Functions.FunctionCallArgumentSpacing.SpaceBeforeComma Space found before comma in argument list",
+        "17:27 error x Squiz.Functions.MultiLineFunctionDeclaration.SpaceAfterFunction Expected 1 space after FUNCTION keyword; 0 found",
+        "17:42 error x Squiz.Functions.MultiLineFunctionDeclaration.SpaceAfterUse Expected 1 space after USE keyword; found 0",
+        "20:23 error x PSR2.Methods.FunctionCallSignature.ContentAfterOpenBracket Opening parenthesis of a multi-line function call must be the last content on the line",
+        "20:39 error x PSR2.Methods.FunctionCallSignature.MultipleArguments Only one argument is allowed per line in a multi-line function call",
+        "22:1 error x PSR2.Methods.FunctionCallSignature.Indent Multi-line function call not indented correctly; expected 12 spaces but found 8",
+        "22:12 error x PSR2.Methods.FunctionCallSignature.MultipleArguments Only one argument is allowed per line in a multi-line function call",
+        "23:1 error x PSR2.Methods.FunctionCallSignature.Indent Multi-line function call not indented correctly; expected 8 spaces but found 12",
+        "23:17 error x PSR2.Methods.FunctionCallSignature.CloseBracketLine Closing parenthesis of a multi-line function call must be on a line by itself",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR12 c_control.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\nswitch($$kind){\n    case 1:\n        run();\n    case 2 :\n        stop(); break;\n    default:\n        $$a = $$b ? 1 : 2;\n}\nwhile ( $$a ) {\n    $$a--;\n}\ndo {\n    $$i ++;\n} while($$i < 3) ;\ntry {\n    risky();\n}\ncatch(Exception $$e) {\n}\nIF (TRUE && $$a\n    || $$b) {\n    echo \"a long line that goes on and on, past the hundred and twenty characters that the standard allows for one line of code\";\n}\n", "PSR12")? }
+    let want: Vec<str> = [
+        "1:1 error x PSR12.Files.FileHeader.SpacingAfterBlock Header blocks must be separated by a single blank line",
+        "2:1 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after SWITCH keyword; 0 found",
+        "2:13 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseParenthesis Expected 1 space after closing parenthesis; found 0",
+        "3:5 error - PSR2.ControlStructures.SwitchDeclaration.TerminatingComment There must be a comment when fall-through is intentional in a non-empty case body",
+        "5:5 error x PSR2.ControlStructures.SwitchDeclaration.SpaceBeforeColonCASE There must be no space before the colon in a CASE statement",
+        "6:17 error x PSR2.ControlStructures.SwitchDeclaration.BreakNotNewLine Terminating statement must be on a line by itself",
+        "6:17 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+        "6:17 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+        "6:22 error x Generic.Formatting.DisallowMultipleStatements.SameLine Each PHP statement must be on a line by itself",
+        "10:8 error x PSR12.ControlStructures.ControlStructureSpacing.SpacingAfterOpenBrace Expected 0 spaces after opening bracket; 1 found",
+        "10:11 error x PSR12.ControlStructures.ControlStructureSpacing.SpaceBeforeCloseBrace Expected 0 spaces before closing bracket; 1 found",
+        "14:8 error x Generic.WhiteSpace.IncrementDecrementSpacing.SpaceAfterIncrement Expected no spaces between $$i and the increment operator; 1 found",
+        "15:3 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after WHILE keyword; 0 found",
+        "15:15 error x Squiz.ControlStructures.ControlSignature.SpaceBeforeSemicolon Expected 0 spaces before semicolon; 1 found",
+        "18:1 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseBrace Expected 1 space after closing brace; newline found",
+        "19:1 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after CATCH keyword; 0 found",
+        "21:1 error x Generic.PHP.LowerCaseKeyword.Found PHP keywords must be lowercase; expected \"if\" but found \"IF\"",
+        "21:1 error x Squiz.ControlStructures.LowercaseDeclaration.FoundUppercase IF keyword must be lowercase; expected \"if\" but found \"IF\"",
+        "21:5 error x PSR12.ControlStructures.ControlStructureSpacing.FirstExpressionLine The first expression of a multi-line control structure must be on the line after the opening parenthesis",
+        "21:5 error x Generic.PHP.LowerCaseConstant.Found TRUE, FALSE and NULL must be lowercase; expected \"true\" but found \"TRUE\"",
+        "22:10 error x PSR12.ControlStructures.ControlStructureSpacing.CloseParenthesisLine The closing parenthesis of a multi-line control structure must be on the line after the last expression",
+        "23:129 warning - Generic.Files.LineLength.TooLong Line exceeds 120 characters; contains 129 characters",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR12 d_quiet.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\n\nnamespace App;\n\n// phpcs:disable PSR1.Methods\nclass Quiet\n{\n    public function snake_case()\n    {\n        return 1 ;// phpcs:ignore\n    }\n\n    // phpcs:enable\n    public function other_case()\n    {\n        $$x=1; // phpcs:ignore PSR12.Operators.OperatorSpacing\n        // phpcs:set Generic.Files.LineLength lineLimit 40\n        return 'just about forty characters';\n    }\n}\n", "PSR12")? }
+    let want: Vec<str> = [
+        "14:12 error - PSR1.Methods.CamelCapsMethodName.NotCamelCaps Method name \"Quiet::other_case\" is not in camel caps format",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR12 e_windows.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\r\n$$a = 1;\r\n$$b = \"x\"  ;\r\n?>\r\n", "PSR12")? }
+    let want: Vec<str> = [
+        "1:1 error x PSR12.Files.FileHeader.SpacingAfterBlock Header blocks must be separated by a single blank line",
+        "1:1 error x Generic.Files.LineEndings.InvalidEOLChar End of line character is invalid; expected \"\\n\" but found \"\\r\\n\"",
+        "4:1 error x PSR2.Files.ClosingTag.NotAllowed A closing tag is not permitted at the end of a PHP file",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR12 f_page.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<html>\n<?php if ($$a): ?>\n  <b><?=$$a?></b>\n<?php endif ?>\n</html>\n", "PSR12")? }
+    let want: Vec<str> = [
+        "2:13 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseParenthesis Expected 1 space after closing parenthesis; found 0",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR12 g_modern.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\nenum Suit : string {\n    case Hearts=\"H\";\n    public function label():string { return match($$this) { self::Hearts=>\"h\", }; }\n}\n$$f = fn($$x)=>$$x+1;\nfinal readonly class P { public function __construct(private int|null $$a, public readonly string $$b=\"\") {} }\n", "PSR12")? }
+    let want: Vec<str> = [
+        "1:1 warning - PSR1.Files.SideEffects.FoundWithSymbols A file should declare new symbols (classes, functions, constants, etc.) and cause no other side effects, or it should execute logic with side effects, but should not do both. The first symbol is defined on line 2 and the first side effect is on line 6.",
+        "1:1 error x PSR12.Files.FileHeader.SpacingAfterBlock Header blocks must be separated by a single blank line",
+        "2:1 error - PSR1.Classes.ClassDeclaration.MissingNamespace Each enum must be in a namespace of at least one level (a top-level vendor name)",
+        "2:20 error x PSR2.Classes.ClassDeclaration.OpenBraceNewLine Opening brace of a enum must be on the line after the definition",
+        "3:16 error x PSR12.Operators.OperatorSpacing.NoSpaceBefore Expected at least 1 space before \"=\"; 0 found",
+        "3:16 error x PSR12.Operators.OperatorSpacing.NoSpaceAfter Expected at least 1 space after \"=\"; 0 found",
+        "4:29 error x PSR12.Functions.ReturnTypeDeclaration.SpaceBeforeReturnType There must be a single space between the colon and type in a return type declaration",
+        "4:36 error x Squiz.Functions.MultiLineFunctionDeclaration.BraceOnSameLine Opening brace should be on a new line",
+        "4:36 error x Squiz.Functions.MultiLineFunctionDeclaration.ContentAfterBrace Opening brace must be the last content on the line",
+        "4:45 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after MATCH keyword; 0 found",
+        "4:58 error x Squiz.ControlStructures.ControlSignature.NewlineAfterOpenBrace Newline required after opening brace",
+        "4:79 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+        "4:82 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+        "6:16 error x PSR12.Operators.OperatorSpacing.NoSpaceBefore Expected at least 1 space before \"+\"; 0 found",
+        "6:16 error x PSR12.Operators.OperatorSpacing.NoSpaceAfter Expected at least 1 space after \"+\"; 0 found",
+        "7:16 error - PSR1.Classes.ClassDeclaration.MultipleClasses Each enum must be in a file by itself",
+        "7:16 error - PSR1.Classes.ClassDeclaration.MissingNamespace Each class must be in a namespace of at least one level (a top-level vendor name)",
+        "7:24 error x PSR2.Classes.ClassDeclaration.OpenBraceNewLine Opening brace of a class must be on the line after the definition",
+        "7:100 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceBeforeEquals Incorrect spacing between argument \"$$b\" and equals sign; expected 1 but found 0",
+        "7:100 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceAfterEquals Incorrect spacing between default value and equals sign for argument \"$$b\"; expected 1 but found 0",
+        "7:105 error x Squiz.Functions.MultiLineFunctionDeclaration.BraceOnSameLine Opening brace should be on a new line",
+        "7:106 error - PSR12.Classes.ClosingBrace.StatementAfter Closing brace must not be followed by any comment or statement on the same line",
+        "7:106 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+        "7:108 error x PSR2.Classes.ClassDeclaration.CloseBraceAfterBody The closing brace for the class must go on the next line after the body",
+        "7:108 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR12 h_broken.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\nclass Broken {\n    function a( {\n        $$x = [1, 2;\n    }\n", "PSR12")? }
+    let want: Vec<str> = [
+        "1:1 error x PSR12.Files.FileHeader.SpacingAfterBlock Header blocks must be separated by a single blank line",
+        "2:1 error - PSR1.Classes.ClassDeclaration.MissingNamespace Each class must be in a namespace of at least one level (a top-level vendor name)",
+        "2:14 error x PSR2.Classes.ClassDeclaration.OpenBraceNewLine Opening brace of a class must be on the line after the definition",
+        "3:5 error - Squiz.Scope.MethodScope.Missing Visibility must be declared on method \"a\"",
+        "4:9 error - PSR2.Classes.PropertyDeclaration.ScopeMissing Visibility must be declared on property \"$$x\"",
+        "5:5 error x Generic.WhiteSpace.ScopeIndent.IncorrectExact Line indented incorrectly; expected 0 spaces, found 4",
+        "5:5 error x Squiz.WhiteSpace.ScopeClosingBrace.Indent Closing brace indented incorrectly; expected 0 spaces, found 4",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR2 a_class.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\nnamespace Shop;\nuse Shop\\Tax\\Rate as R;\nuse \\Shop\\Tax\\Table;\n\nabstract class cart extends Base implements \\Countable,Loggable{\n\tuse Dated;\n    var $$items = [], $$total;\n    const LIMIT = 10;\n    public static $$Shared=NULL;\n\n    function Add_item( $$item,$$count=1 , array $$options = array() ):?int{\n        if($$count>self::LIMIT){ return NULL; }\n        else if ($$item) {\n            $$this -> items[]=$$item;\n        }\n        for($$i=0;$$i<$$count;$$i++) $$this->total+=$$item->price;\n        foreach($$options as $$k=>$$v){\n            echo $$k ;\n        }\n\n    }\n\n    static public final function build() { return new self; }\n}\n", "PSR2")? }
+    let want: Vec<str> = [
+        "2:1 error x PSR2.Namespaces.NamespaceDeclaration.BlankLineAfter There must be one blank line after the namespace declaration",
+        "6:16 error - Squiz.Classes.ValidClassName.NotCamelCaps Class name \"cart\" is not in PascalCase format",
+        "6:64 error x PSR2.Classes.ClassDeclaration.OpenBraceNewLine Opening brace of a class must be on the line after the definition",
+        "7:1 error x Generic.WhiteSpace.DisallowTabIndent.TabsUsed Spaces must be used to indent lines; tabs are not allowed",
+        "8:9 error - PSR2.Classes.PropertyDeclaration.VarUsed The var keyword must not be used to declare a property",
+        "8:9 error - PSR2.Classes.PropertyDeclaration.Multiple There must not be more than one property declared per statement",
+        "8:9 error - PSR2.Classes.PropertyDeclaration.ScopeMissing Visibility must be declared on property \"$$items\"",
+        "10:27 error x Generic.PHP.LowerCaseConstant.Found TRUE, FALSE and NULL must be lowercase; expected \"null\" but found \"NULL\"",
+        "12:5 error - PSR1.Methods.CamelCapsMethodName.NotCamelCaps Method name \"cart::Add_item\" is not in camel caps format",
+        "12:5 error - Squiz.Scope.MethodScope.Missing Visibility must be declared on method \"Add_item\"",
+        "12:22 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpacingAfterOpen Expected 0 spaces after opening parenthesis; 1 found",
+        "12:29 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.NoSpaceBeforeArg Expected 1 space between comma and argument \"$$count\"; 0 found",
+        "12:36 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceBeforeEquals Incorrect spacing between argument \"$$count\" and equals sign; expected 1 but found 0",
+        "12:36 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceAfterEquals Incorrect spacing between default value and equals sign for argument \"$$count\"; expected 1 but found 0",
+        "12:39 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceBeforeComma Expected 0 spaces between argument \"$$count\" and comma; 1 found",
+        "12:66 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpacingBeforeClose Expected 0 spaces before closing parenthesis; 1 found",
+        "12:72 error x Squiz.Functions.MultiLineFunctionDeclaration.BraceOnSameLine Opening brace should be on a new line",
+        "13:9 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after IF keyword; 0 found",
+        "13:30 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseParenthesis Expected 1 space after closing parenthesis; found 0",
+        "13:31 error x Squiz.ControlStructures.ControlSignature.NewlineAfterOpenBrace Newline required after opening brace",
+        "13:40 error x Generic.PHP.LowerCaseConstant.Found TRUE, FALSE and NULL must be lowercase; expected \"null\" but found \"NULL\"",
+        "13:46 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+        "13:46 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseBrace Expected 1 space after closing brace; newline found",
+        "14:9 warning x PSR2.ControlStructures.ElseIfDeclaration.NotAllowed Usage of ELSE IF is discouraged; use ELSEIF instead",
+        "17:9 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after FOR keyword; 0 found",
+        "17:9 error x Generic.ControlStructures.InlineControlStructure.NotAllowed Inline control structures are not allowed",
+        "17:17 error x Squiz.ControlStructures.ForLoopDeclaration.NoSpaceAfterFirst Expected 1 space after first semicolon of FOR loop; 0 found",
+        "17:27 error x Squiz.ControlStructures.ForLoopDeclaration.NoSpaceAfterSecond Expected 1 space after second semicolon of FOR loop; 0 found",
+        "18:9 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after FOREACH keyword; 0 found",
+        "18:9 error x Squiz.ControlStructures.ForEachLoopDeclaration.NoSpaceBeforeArrow Expected 1 space before \"=>\"; 0 found",
+        "18:9 error x Squiz.ControlStructures.ForEachLoopDeclaration.NoSpaceAfterArrow Expected 1 space after \"=>\"; 0 found",
+        "18:35 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseParenthesis Expected 1 space after closing parenthesis; found 0",
+        "22:5 error x PSR2.Methods.FunctionClosingBrace.SpacingBeforeClose Function closing brace must go on the next line following the body; found 1 blank lines before brace",
+        "24:5 error x PSR2.Methods.MethodDeclaration.StaticBeforeVisibility The static declaration must come after the visibility declaration",
+        "24:19 error x PSR2.Methods.MethodDeclaration.FinalAfterVisibility The final declaration must precede the visibility declaration",
+        "24:42 error x Squiz.Functions.MultiLineFunctionDeclaration.BraceOnSameLine Opening brace should be on a new line",
+        "24:42 error x Squiz.Functions.MultiLineFunctionDeclaration.ContentAfterBrace Opening brace must be the last content on the line",
+        "24:61 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR2 b_calls.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\n\ndeclare(strict_types=1);\nnamespace App\\Http;\n\nuse App\\Models\\User;\nuse function strlen;\n\nclass Controller\n{\n    public function index(\n        Request $$request,\n        ?User $$user = null\n    ): array\n    {\n        $$x = $$request->input( 'q' , 'default');\n        $$list = array_map(function($$row) use($$user) {\n            return (int)$$row->id;\n        }, $$x);\n        return $$this->render('users', [\n            'a' => $$x,\n        ], $$list,\n            true);\n    }\n}\n", "PSR2")? }
+    let want: Vec<str> = [
+        "15:5 error x Squiz.Functions.MultiLineFunctionDeclaration.NewlineBeforeOpenBrace The closing parenthesis and the opening brace of a multi-line function declaration must be on the same line",
+        "16:24 error x PSR2.Methods.FunctionCallSignature.SpaceAfterOpenBracket Space after opening parenthesis of function call prohibited",
+        "16:35 error x Generic.Functions.FunctionCallArgumentSpacing.SpaceBeforeComma Space found before comma in argument list",
+        "17:27 error x Squiz.Functions.MultiLineFunctionDeclaration.SpaceAfterFunction Expected 1 space after FUNCTION keyword; 0 found",
+        "17:42 error x Squiz.Functions.MultiLineFunctionDeclaration.SpaceAfterUse Expected 1 space after USE keyword; found 0",
+        "20:23 error x PSR2.Methods.FunctionCallSignature.ContentAfterOpenBracket Opening parenthesis of a multi-line function call must be the last content on the line",
+        "20:39 error x PSR2.Methods.FunctionCallSignature.MultipleArguments Only one argument is allowed per line in a multi-line function call",
+        "22:1 error x PSR2.Methods.FunctionCallSignature.Indent Multi-line function call not indented correctly; expected 12 spaces but found 8",
+        "22:12 error x PSR2.Methods.FunctionCallSignature.MultipleArguments Only one argument is allowed per line in a multi-line function call",
+        "23:1 error x PSR2.Methods.FunctionCallSignature.Indent Multi-line function call not indented correctly; expected 8 spaces but found 12",
+        "23:17 error x PSR2.Methods.FunctionCallSignature.CloseBracketLine Closing parenthesis of a multi-line function call must be on a line by itself",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR2 c_control.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\nswitch($$kind){\n    case 1:\n        run();\n    case 2 :\n        stop(); break;\n    default:\n        $$a = $$b ? 1 : 2;\n}\nwhile ( $$a ) {\n    $$a--;\n}\ndo {\n    $$i ++;\n} while($$i < 3) ;\ntry {\n    risky();\n}\ncatch(Exception $$e) {\n}\nIF (TRUE && $$a\n    || $$b) {\n    echo \"a long line that goes on and on, past the hundred and twenty characters that the standard allows for one line of code\";\n}\n", "PSR2")? }
+    let want: Vec<str> = [
+        "2:1 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after SWITCH keyword; 0 found",
+        "2:13 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseParenthesis Expected 1 space after closing parenthesis; found 0",
+        "3:5 error - PSR2.ControlStructures.SwitchDeclaration.TerminatingComment There must be a comment when fall-through is intentional in a non-empty case body",
+        "5:5 error x PSR2.ControlStructures.SwitchDeclaration.SpaceBeforeColonCASE There must be no space before the colon in a CASE statement",
+        "6:17 error x PSR2.ControlStructures.SwitchDeclaration.BreakNotNewLine Terminating statement must be on a line by itself",
+        "6:17 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+        "6:17 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+        "6:22 error x Generic.Formatting.DisallowMultipleStatements.SameLine Each PHP statement must be on a line by itself",
+        "10:8 error x PSR2.ControlStructures.ControlStructureSpacing.SpacingAfterOpenBrace Expected 0 spaces after opening bracket; 1 found",
+        "10:11 error x PSR2.ControlStructures.ControlStructureSpacing.SpaceBeforeCloseBrace Expected 0 spaces before closing bracket; 1 found",
+        "15:3 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after WHILE keyword; 0 found",
+        "15:15 error x Squiz.ControlStructures.ControlSignature.SpaceBeforeSemicolon Expected 0 spaces before semicolon; 1 found",
+        "18:1 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseBrace Expected 1 space after closing brace; newline found",
+        "19:1 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after CATCH keyword; 0 found",
+        "21:1 error x Generic.PHP.LowerCaseKeyword.Found PHP keywords must be lowercase; expected \"if\" but found \"IF\"",
+        "21:1 error x Squiz.ControlStructures.LowercaseDeclaration.FoundUppercase IF keyword must be lowercase; expected \"if\" but found \"IF\"",
+        "21:5 error x Generic.PHP.LowerCaseConstant.Found TRUE, FALSE and NULL must be lowercase; expected \"true\" but found \"TRUE\"",
+        "23:129 warning - Generic.Files.LineLength.TooLong Line exceeds 120 characters; contains 129 characters",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR2 d_quiet.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\n\nnamespace App;\n\n// phpcs:disable PSR1.Methods\nclass Quiet\n{\n    public function snake_case()\n    {\n        return 1 ;// phpcs:ignore\n    }\n\n    // phpcs:enable\n    public function other_case()\n    {\n        $$x=1; // phpcs:ignore PSR12.Operators.OperatorSpacing\n        // phpcs:set Generic.Files.LineLength lineLimit 40\n        return 'just about forty characters';\n    }\n}\n", "PSR2")? }
+    let want: Vec<str> = [
+        "14:12 error - PSR1.Methods.CamelCapsMethodName.NotCamelCaps Method name \"Quiet::other_case\" is not in camel caps format",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR2 e_windows.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\r\n$$a = 1;\r\n$$b = \"x\"  ;\r\n?>\r\n", "PSR2")? }
+    let want: Vec<str> = [
+        "1:1 error x Generic.Files.LineEndings.InvalidEOLChar End of line character is invalid; expected \"\\n\" but found \"\\r\\n\"",
+        "4:1 error x PSR2.Files.ClosingTag.NotAllowed A closing tag is not permitted at the end of a PHP file",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR2 f_page.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<html>\n<?php if ($$a): ?>\n  <b><?=$$a?></b>\n<?php endif ?>\n</html>\n", "PSR2")? }
+    let want: Vec<str> = [
+        "2:13 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseParenthesis Expected 1 space after closing parenthesis; found 0",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR2 g_modern.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\nenum Suit : string {\n    case Hearts=\"H\";\n    public function label():string { return match($$this) { self::Hearts=>\"h\", }; }\n}\n$$f = fn($$x)=>$$x+1;\nfinal readonly class P { public function __construct(private int|null $$a, public readonly string $$b=\"\") {} }\n", "PSR2")? }
+    let want: Vec<str> = [
+        "1:1 warning - PSR1.Files.SideEffects.FoundWithSymbols A file should declare new symbols (classes, functions, constants, etc.) and cause no other side effects, or it should execute logic with side effects, but should not do both. The first symbol is defined on line 2 and the first side effect is on line 6.",
+        "2:1 error - PSR1.Classes.ClassDeclaration.MissingNamespace Each enum must be in a namespace of at least one level (a top-level vendor name)",
+        "2:20 error x PSR2.Classes.ClassDeclaration.OpenBraceNewLine Opening brace of a enum must be on the line after the definition",
+        "4:36 error x Squiz.Functions.MultiLineFunctionDeclaration.BraceOnSameLine Opening brace should be on a new line",
+        "4:36 error x Squiz.Functions.MultiLineFunctionDeclaration.ContentAfterBrace Opening brace must be the last content on the line",
+        "4:45 error x Squiz.ControlStructures.ControlSignature.SpaceAfterKeyword Expected 1 space after MATCH keyword; 0 found",
+        "4:58 error x Squiz.ControlStructures.ControlSignature.NewlineAfterOpenBrace Newline required after opening brace",
+        "4:79 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+        "4:82 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+        "7:16 error - PSR1.Classes.ClassDeclaration.MultipleClasses Each enum must be in a file by itself",
+        "7:16 error - PSR1.Classes.ClassDeclaration.MissingNamespace Each class must be in a namespace of at least one level (a top-level vendor name)",
+        "7:24 error x PSR2.Classes.ClassDeclaration.OpenBraceNewLine Opening brace of a class must be on the line after the definition",
+        "7:100 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceBeforeEquals Incorrect spacing between argument \"$$b\" and equals sign; expected 1 but found 0",
+        "7:100 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceAfterEquals Incorrect spacing between default value and equals sign for argument \"$$b\"; expected 1 but found 0",
+        "7:105 error x Squiz.Functions.MultiLineFunctionDeclaration.BraceOnSameLine Opening brace should be on a new line",
+        "7:106 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+        "7:108 error x PSR2.Classes.ClassDeclaration.CloseBraceAfterBody The closing brace for the class must go on the next line after the body",
+        "7:108 error x Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore Closing brace must be on a line by itself",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "PSR2 h_broken.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\nclass Broken {\n    function a( {\n        $$x = [1, 2;\n    }\n", "PSR2")? }
+    let want: Vec<str> = [
+        "2:1 error - PSR1.Classes.ClassDeclaration.MissingNamespace Each class must be in a namespace of at least one level (a top-level vendor name)",
+        "2:14 error x PSR2.Classes.ClassDeclaration.OpenBraceNewLine Opening brace of a class must be on the line after the definition",
+        "3:5 error - Squiz.Scope.MethodScope.Missing Visibility must be declared on method \"a\"",
+        "4:9 error - PSR2.Classes.PropertyDeclaration.ScopeMissing Visibility must be declared on property \"$$x\"",
+        "5:5 error x Generic.WhiteSpace.ScopeIndent.IncorrectExact Line indented incorrectly; expected 0 spaces, found 4",
+        "5:5 error x Squiz.WhiteSpace.ScopeClosingBrace.Indent Closing brace indented incorrectly; expected 0 spaces, found 4",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "WordPress orders.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\n/**\n * Shows the orders of a shop\n */\n\nif ( !defined('ABSPATH') ) exit;\n\nclass Order_List extends WP_List_Table {\n\tpublic $$perPage = 200;\n\n\tfunction getRows( $$status, $$limit=20 ) {\n\t\tglobal $$wpdb, $$post;\n\t\t$$table = $$wpdb->prefix.'orders';\n\t\t$$rows  = $$wpdb->get_results( \"SELECT * FROM $$table WHERE status = '$$status' LIMIT $$limit\" );\n\t\t$$one = $$wpdb->get_row( $$wpdb->prepare( \"SELECT * FROM {$$wpdb->posts} WHERE post_title = '%s' AND ID IN (%d)\", $$status, 1, 2 ) );\n\t\t$$post = null;\n\t\tif ( $$status == 'open' || in_array( $$status, array( 'a', 'b' ) ) ) {\n\t\t\treturn $$rows;\n\t\t}\n\t\telse {\n\t\t\treturn array('rows'=>$$rows, 'one' => $$one,\n\t\t\t\t'more' => true );\n\t\t}\n\t}\n\n\t/**\n\t * Handles the form.\n\t *\n\t * @param string $$name\n\t */\n\tpublic function save( $$name, $$extra ) {\n\t\tif ( isset( $$_POST['order'] ) ) {\n\t\t\tupdate_option( 'order', $$_POST['order'] );\n\t\t}\n\t\t$$id = (int) $$_GET['id'];\n\t\tif ( wp_verify_nonce( sanitize_key( $$_REQUEST['nonce'] ), 'save' ) ) {\n\t\t\t$$note = sanitize_text_field( $$_POST['note'] );\n\t\t\t$$safe = sanitize_text_field( wp_unslash( $$_POST['safe'] ?? '' ) );\n\t\t}\n\t\techo \"<b>$$name</b>\", $$id, esc_html( $$extra );\n\t\techo '<a href=\"' . get_permalink() . '\">' . esc_url( $$extra ) . '</a>';\n\t\t_e( 'Saved', 'shop' );\n\t\tprintf( esc_html__( '%s of %s orders', 'shop' ), $$id, $$name );\n\t\tdo_action( 'orderSaved', $$id );\n\t\twp_redirect( 'https://example.com' );\n\t}\n}\n", "WordPress")? }
+    let want: Vec<str> = [
+        "1:1 error - WordPress.Files.FileName.InvalidClassFileName Class file names should be based on the class name with \"class-\" prepended. Expected class-order-list.php, but found code.php.",
+        "4:2 error - Squiz.Commenting.FileComment.MissingPackageTag Missing @package tag in file comment",
+        "6:1 error x Generic.ControlStructures.InlineControlStructure.NotAllowed Inline control structures are not allowed",
+        "6:6 error x WordPress.WhiteSpace.OperatorSpacing.NoSpaceAfter Expected 1 space after \"!\"; 0 found",
+        "6:7 error x PEAR.Functions.FunctionCallSignature.SpaceAfterOpenBracket Expected 1 spaces after opening parenthesis; 0 found",
+        "6:24 error x PEAR.Functions.FunctionCallSignature.SpaceBeforeCloseBracket Expected 1 spaces before closing parenthesis; 0 found",
+        "8:1 error - Squiz.Commenting.ClassComment.Missing Missing doc comment for class Order_List",
+        "9:12 error - WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase Member variable \"$$perPage\" is not in valid snake_case format, try \"$$per_page\"",
+        "9:12 error - Squiz.Commenting.VariableComment.Missing Missing member variable doc comment",
+        "11:5 error - Squiz.Commenting.FunctionComment.Missing Missing doc comment for function getRows()",
+        "11:5 error - Squiz.Scope.MethodScope.Missing Visibility must be declared on method \"getRows\"",
+        "11:38 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceBeforeEquals Incorrect spacing between argument \"$$limit\" and equals sign; expected 1 but found 0",
+        "11:38 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceAfterEquals Incorrect spacing between default value and equals sign for argument \"$$limit\"; expected 1 but found 0",
+        "13:31 error x Squiz.Strings.ConcatenationSpacing.PaddingFound Concat operator must be surrounded by a single space",
+        "14:18 warning - WordPress.DB.DirectDatabaseQuery.DirectQuery Use of a direct database call is discouraged.",
+        "14:18 warning - WordPress.DB.DirectDatabaseQuery.NoCaching Direct database call without caching detected. Consider using wp_cache_get() / wp_cache_set() or wp_cache_delete().",
+        "14:38 error - WordPress.DB.PreparedSQL.InterpolatedNotPrepared Use placeholders and $$wpdb->prepare(); found interpolated variable $$table at \"SELECT * FROM $$table WHERE status = '$$status' LIMIT $$limit\"",
+        "14:38 error - WordPress.DB.PreparedSQL.InterpolatedNotPrepared Use placeholders and $$wpdb->prepare(); found interpolated variable $$status at \"SELECT * FROM $$table WHERE status = '$$status' LIMIT $$limit\"",
+        "14:38 error - WordPress.DB.PreparedSQL.InterpolatedNotPrepared Use placeholders and $$wpdb->prepare(); found interpolated variable $$limit at \"SELECT * FROM $$table WHERE status = '$$status' LIMIT $$limit\"",
+        "15:14 warning x Generic.Formatting.MultipleStatementAlignment.NotSameWarning Equals sign not aligned with surrounding assignments; expected 3 spaces but found 1 space",
+        "15:16 warning - WordPress.DB.DirectDatabaseQuery.DirectQuery Use of a direct database call is discouraged.",
+        "15:16 warning - WordPress.DB.DirectDatabaseQuery.NoCaching Direct database call without caching detected. Consider using wp_cache_get() / wp_cache_set() or wp_cache_delete().",
+        "15:32 warning - WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber Incorrect number of replacements passed to $$wpdb->prepare(). Found 3 replacement parameters, expected 2.",
+        "15:48 error - WordPress.DB.PreparedSQLPlaceholders.QuotedSimplePlaceholder Simple placeholders should not be quoted in the query string in $$wpdb->prepare(). Found: '%s'.",
+        "16:9 error - WordPress.WP.GlobalVariablesOverride.Prohibited Overriding WordPress globals is prohibited. Found assignment to $$post",
+        "16:15 warning x Generic.Formatting.MultipleStatementAlignment.NotSameWarning Equals sign not aligned with surrounding assignments; expected 2 spaces but found 1 space",
+        "17:22 warning x Universal.Operators.StrictComparisons.LooseEqual Loose comparisons are not allowed. Expected: \"===\"; Found: \"==\"",
+        "17:22 error - WordPress.PHP.YodaConditions.NotYoda Use Yoda Condition checks, you must.",
+        "17:35 warning - WordPress.PHP.StrictInArray.MissingTrueStrict Not using strict comparison for in_array; supply true for $$strict argument.",
+        "19:9 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseBrace Expected 1 space after closing brace; newline found",
+        "21:25 error x NormalizedArrays.Arrays.ArrayBraceSpacing.SpaceAfterArrayOpenerMultiLine Expected a new line after the array opener in a multi line array. Found: no spaces",
+        "21:26 error x WordPress.Arrays.ArrayDeclarationSpacing.ArrayItemNoNewLine Each item in a multi-line array must be on a new line. Found: no spaces",
+        "21:32 warning x WordPress.Arrays.MultipleStatementAlignment.DoubleArrowNotAligned Array double arrow not aligned correctly; expected 15 space(s) between \"'rows'\" and double arrow, but found 0.",
+        "21:32 error x WordPress.WhiteSpace.OperatorSpacing.NoSpaceBefore Expected 1 space before \"=>\"; 0 found",
+        "21:32 error x WordPress.WhiteSpace.OperatorSpacing.NoSpaceAfter Expected 1 space after \"=>\"; 0 found",
+        "21:41 error x WordPress.Arrays.ArrayDeclarationSpacing.ArrayItemNoNewLine Each item in a multi-line array must be on a new line. Found: 1 space",
+        "22:24 warning x WordPress.Arrays.MultipleStatementAlignment.DoubleArrowNotAligned Array double arrow not aligned correctly; expected 24 space(s) between \"'more'\" and double arrow, but found 1.",
+        "22:27 error x NormalizedArrays.Arrays.CommaAfterLast.MissingMultiLineCloserSameLine There should be a comma after the last array item in a multi-line array.",
+        "22:32 error - WordPress.Arrays.ArrayIndentation.CloseBraceNotAligned Array closer not aligned correctly; expected 12 space(s) but found 31",
+        "22:32 error x NormalizedArrays.Arrays.ArrayBraceSpacing.SpaceBeforeArrayCloserMultiLine Expected a new line before the array closer in a multi line array. Found: 1 space",
+        "26:5 error - Squiz.Commenting.FunctionComment.MissingParamTag Doc comment for parameter \"$$extra\" missing",
+        "29:8 error - Squiz.Commenting.FunctionComment.MissingParamComment Missing parameter comment",
+        "33:37 error - WordPress.Security.ValidatedSanitizedInput.MissingUnslash $$_POST['order'] not unslashed before sanitization. Use wp_unslash() or similar",
+        "33:37 error - WordPress.Security.ValidatedSanitizedInput.InputNotSanitized Detected usage of a non-sanitized input variable: $$_POST['order']",
+        "33:37 error - WordPress.Security.NonceVerification.Missing Processing form data without nonce verification.",
+        "35:21 error - WordPress.Security.ValidatedSanitizedInput.InputNotValidated Detected usage of a possibly undefined superglobal array index: $$_GET['id']. Check that the array index exists before using it.",
+        "36:45 error - WordPress.Security.ValidatedSanitizedInput.InputNotValidated Detected usage of a possibly undefined superglobal array index: $$_REQUEST['nonce']. Check that the array index exists before using it.",
+        "37:42 error - WordPress.Security.ValidatedSanitizedInput.InputNotValidated Detected usage of a possibly undefined superglobal array index: $$_POST['note']. Check that the array index exists before using it.",
+        "37:42 error - WordPress.Security.ValidatedSanitizedInput.MissingUnslash $$_POST['note'] not unslashed before sanitization. Use wp_unslash() or similar",
+        "40:14 error - WordPress.Security.EscapeOutput.OutputNotEscaped All output should be run through an escaping function (see the Security sections in the WordPress Developer Handbooks), found '\"<b>$$name</b>\"'.",
+        "40:30 error - WordPress.Security.EscapeOutput.OutputNotEscaped All output should be run through an escaping function (see the Security sections in the WordPress Developer Handbooks), found '$$id'.",
+        "41:28 error - WordPress.Security.EscapeOutput.OutputNotEscaped All output should be run through an escaping function (see the Security sections in the WordPress Developer Handbooks), found 'get_permalink'.",
+        "42:9 error - WordPress.Security.EscapeOutput.UnsafePrintingFunction All output should be run through an escaping function (like esc_html_e() or esc_attr_e()), found '_e'.",
+        "43:17 error - WordPress.WP.I18n.MissingTranslatorsComment A function call to esc_html__() with texts containing placeholders was found, but was not accompanied by a \"translators:\" comment on the line above to clarify the meaning of the placeholders.",
+        "43:29 error x WordPress.WP.I18n.UnorderedPlaceholdersText Multiple placeholders in translatable strings should be ordered. Expected \"%1$$s, %2$$s\", but got \"%s, %s\" in '%s of %s orders'.",
+        "43:58 error - WordPress.Security.EscapeOutput.OutputNotEscaped All output should be run through an escaping function (see the Security sections in the WordPress Developer Handbooks), found '$$id'.",
+        "43:63 error - WordPress.Security.EscapeOutput.OutputNotEscaped All output should be run through an escaping function (see the Security sections in the WordPress Developer Handbooks), found '$$name'.",
+        "44:20 error - WordPress.NamingConventions.ValidHookName.NotLowercase Hook names should be lowercase. Expected: 'ordersaved', but found: 'orderSaved'.",
+        "45:9 warning - WordPress.Security.SafeRedirect.wp_redirect_wp_redirect wp_redirect() found. Using wp_safe_redirect(), along with the \"allowed_redirect_hosts\" filter if needed, can help avoid any chances of malicious redirects within code. It is also important to remember to call exit() after a redirect so that no other unwanted code is executed.",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "WordPress theme.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\n/**\n * Plugin Name: Sample\n * Text Domain: sample\n *\n * @package Sample\n */\n\nadd_action( 'init', function() {\n\tregister_post_type( 'a_very_long_post_type_name', array( 'public' => true ) );\n\tregister_post_type( 'wp_thing', [] );\n\twp_enqueue_script( 'sample', 'https://example.com/a.js' );\n\tadd_menu_page( 'A', 'A', 'administrator', 'a' );\n\twp_schedule_event( time(), 'often', 'x' );\n} );\n\nadd_filter( 'cron_schedules', 'sample_often' );\n\nfunction sample_often( $$schedules ) {\n\t$$schedules['often'] = array(\n\t\t'interval' => 5 * MINUTE_IN_SECONDS,\n\t\t'display' => __( 'Often' ),\n\t\t'x'      => 1,\n\t);\n\treturn $$schedules;\n}\n\nfunction sample_misc( $$string, $$class = NULL ) {\n\textract( $$string );\n\t$$a = @file_get_contents( 'https://example.com' );\n\t$$b = json_encode( $$a );\n\t$$c = date( 'Y-m-d', current_time( 'timestamp' ) );\n\t$$d = parse_url( $$a );\n\t$$e = strip_tags( $$b );\n\t$$f = rand( 1, 3 );\n\t$$g = base64_decode( $$b );\n\terror_log( print_r( $$a, true ) );\n\tini_set( 'display_errors', 0 );\n\tquery_posts( 'x' );\n\t$$q = new WP_Query( array( 'posts_per_page' => 500, 'meta_key' => 'x', 'tax_query' => [] ) );\n\tif ( $$a = $$b ) {\n\t\t$$i ++;\n\t}\n\tif ( strpos( $$a, $$b ) === FALSE and ! $$c )\n\t\t$$h = (integer)$$a;\n\twhile ( $$row = next( $$b ) ) :\n\t\t$$array[$$row] = $$array[ 'x' ];\n\tendwhile;\n\t$$list = $$a ?: $$b;\n\t$$text = _n( '%d item', 'items', $$a );\n\t$$other = __( \"Hello $$a\", 'sample' );\n\t$$html = <<<EOT\n<script src=\"x.js\"></script>\nEOT;\n\treturn ( $$a == $$b ) ? 'yes' : dirname( dirname( __FILE__ ) );\n}\n\n?>\n<script type=\"text/javascript\" src=\"<?php echo $$x ?>\"></script>\n<?php\nget_bloginfo( 'siteurl' );\nthe_post();\nlike_escape( $$a );\nunset ( $$a );\n", "WordPress")? }
+    let want: Vec<str> = [
+        "9:1 error x PEAR.Functions.FunctionCallSignature.ContentAfterOpenBracket Opening parenthesis of a multi-line function call must be the last content on the line",
+        "9:21 error x PEAR.Functions.FunctionCallSignature.MultipleArguments Only one argument is allowed per line in a multi-line function call",
+        "9:21 error x Squiz.Functions.MultiLineFunctionDeclaration.SpaceAfterFunction Expected 1 space after FUNCTION keyword; 0 found",
+        "10:25 error - WordPress.NamingConventions.ValidPostTypeSlug.TooLong A post type slug must not exceed 20 characters. Found: \"a_very_long_post_type_name\" (26 characters).",
+        "11:25 error - WordPress.NamingConventions.ValidPostTypeSlug.ReservedPrefix The post type passed to register_post_type() uses a prefix reserved for WordPress itself. Found: \"wp_thing\".",
+        "11:37 error x Universal.Arrays.DisallowShortArraySyntax.Found Short array syntax is not allowed",
+        "12:5 warning - WordPress.WP.EnqueuedResourceParameters.MissingVersion Resource version not set in call to wp_enqueue_script(). This means new versions of the script may not always be loaded due to browser caching.",
+        "12:5 warning - WordPress.WP.EnqueuedResourceParameters.NotInFooter In footer ($$in_footer) is not set explicitly wp_enqueue_script; It is recommended to load scripts in the footer. Please set this value to `true` to load it in the footer, or explicitly `false` if it should be loaded in the header.",
+        "13:30 error - WordPress.WP.Capabilities.RoleFound Capabilities should be used instead of roles. Found \"administrator\" in function call to add_menu_page()",
+        "15:3 error x PEAR.Functions.FunctionCallSignature.CloseBracketLine Closing parenthesis of a multi-line function call must be on a line by itself",
+        "17:13 warning - WordPress.WP.CronInterval.CronSchedulesInterval Scheduling crons at 300 sec ( less than 15 minutes ) is discouraged.",
+        "19:1 error - Squiz.Commenting.FunctionComment.Missing Missing doc comment for function sample_often()",
+        "22:19 warning x WordPress.Arrays.MultipleStatementAlignment.DoubleArrowNotAligned Array double arrow not aligned correctly; expected 2 space(s) between \"'display'\" and double arrow, but found 1.",
+        "23:18 warning x WordPress.Arrays.MultipleStatementAlignment.DoubleArrowNotAligned Array double arrow not aligned correctly; expected 8 space(s) between \"'x'\" and double arrow, but found 6.",
+        "28:1 warning - Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed The method parameter $$class is never used",
+        "28:1 error - Squiz.Commenting.FunctionComment.Missing Missing doc comment for function sample_misc()",
+        "28:23 warning - Universal.NamingConventions.NoReservedKeywordParameterNames.stringFound It is recommended not to use reserved keyword \"string\" as function parameter name. Found: $$string",
+        "28:32 warning - Universal.NamingConventions.NoReservedKeywordParameterNames.classFound It is recommended not to use reserved keyword \"class\" as function parameter name. Found: $$class",
+        "28:41 error x Generic.PHP.LowerCaseConstant.Found TRUE, FALSE and NULL must be lowercase; expected \"null\" but found \"NULL\"",
+        "29:5 error - WordPress.PHP.DontExtract.extract_extract extract() usage is highly discouraged, due to the complexity and unintended issues it might cause.",
+        "30:10 warning - WordPress.PHP.NoSilencedErrors.Discouraged Silencing errors is strongly discouraged. Use proper error checking instead. Found: @file_get_contents( 'https://example.com' ...",
+        "30:11 warning - WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents file_get_contents() is discouraged. Use wp_remote_get() for remote URLs instead.",
+        "31:10 warning - WordPress.WP.AlternativeFunctions.json_encode_json_encode json_encode() is discouraged. Use wp_json_encode() instead.",
+        "32:10 error - WordPress.DateTime.RestrictedFunctions.date_date date() is affected by runtime timezone changes which can cause date/time to be incorrectly displayed. Use gmdate() instead.",
+        "32:25 warning - WordPress.DateTime.CurrentTimeTimestamp.Requested Calling current_time() with a $$type of \"timestamp\" or \"U\" is strongly discouraged as it will not return a Unix (UTC) timestamp. Please consider using a non-timestamp format or otherwise refactoring this code.",
+        "33:10 warning - WordPress.WP.AlternativeFunctions.parse_url_parse_url parse_url() is discouraged because of inconsistency in the output across PHP versions; use wp_parse_url() instead.",
+        "34:10 warning - WordPress.WP.AlternativeFunctions.strip_tags_strip_tags strip_tags() is discouraged. Use the more comprehensive wp_strip_all_tags() instead.",
+        "35:10 warning - WordPress.WP.AlternativeFunctions.rand_rand rand() is discouraged. Use the far less predictable wp_rand() instead.",
+        "36:10 warning - WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode base64_decode() can be used to obfuscate code which is strongly discouraged. Please verify that the function is used for benign reasons.",
+        "37:5 warning - WordPress.PHP.DevelopmentFunctions.error_log_error_log error_log() found. Debug code should not normally be used in production.",
+        "37:16 warning - WordPress.PHP.DevelopmentFunctions.error_log_print_r print_r() found. Debug code should not normally be used in production.",
+        "38:5 error - WordPress.PHP.IniSet.display_errors_Disallowed Found: ini_set('display_errors', 0). Use `WP_DEBUG_DISPLAY` instead.",
+        "39:5 warning - WordPress.WP.DiscouragedFunctions.query_posts_query_posts query_posts() is discouraged. Use WP_Query instead.",
+        "40:31 warning - WordPress.WP.PostsPerPage.posts_per_page_posts_per_page Detected high pagination limit, `posts_per_page` is set to `500`",
+        "40:56 warning - WordPress.DB.SlowDBQuery.slow_db_query_meta_key Detected usage of meta_key, possible slow query.",
+        "40:75 warning - WordPress.DB.SlowDBQuery.slow_db_query_tax_query Detected usage of tax_query, possible slow query.",
+        "40:90 error x Universal.Arrays.DisallowShortArraySyntax.Found Short array syntax is not allowed",
+        "40:93 error x WordPress.Arrays.ArrayDeclarationSpacing.AssociativeArrayFound When a multi-item array is declared with explicit keys, each value should start on a new line.",
+        "41:13 warning - Generic.CodeAnalysis.AssignmentInCondition.Found Variable assignment found within a condition. Did you mean to do a comparison ?",
+        "41:13 error - Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure Assignments must be the first block of code on a line",
+        "42:12 warning x Universal.Operators.DisallowStandalonePostIncrementDecrement.PostIncrementFound Stand-alone post-increment statement found. Use pre-increment instead: ++$$i .",
+        "42:12 error x Generic.WhiteSpace.IncrementDecrementSpacing.SpaceAfterIncrement Expected no spaces between $$i and the increment operator; 1 found",
+        "44:5 error x Generic.ControlStructures.InlineControlStructure.NotAllowed Inline control structures are not allowed",
+        "44:31 error x Generic.PHP.LowerCaseConstant.Found TRUE, FALSE and NULL must be lowercase; expected \"false\" but found \"FALSE\"",
+        "44:37 error - Squiz.Operators.ValidLogicalOperators.NotAllowed Logical operator \"and\" is prohibited; use \"&&\" instead",
+        "45:14 error x Generic.Formatting.SpaceAfterCast.NoSpace Expected 1 space after cast statement; 0 found",
+        "45:14 error x PSR12.Keywords.ShortFormTypeKeywords.LongFound Short form type keywords must be used. Found: (integer)",
+        "46:18 warning - Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition Variable assignment found within a condition. Did you mean to do a comparison ?",
+        "47:15 error x WordPress.Arrays.ArrayKeySpacingRestrictions.NoSpacesAroundArrayKeys Array keys must be surrounded by spaces unless they contain a string or an integer.",
+        "47:30 error x WordPress.Arrays.ArrayKeySpacingRestrictions.SpacesAroundArrayKeys Array keys must NOT be surrounded by spaces if they only contain a string or an integer.",
+        "49:11 warning x Generic.Formatting.MultipleStatementAlignment.NotSameWarning Equals sign not aligned with surrounding assignments; expected 2 spaces but found 1 space",
+        "49:16 error - Universal.Operators.DisallowShortTernary.Found Using short ternaries is not allowed as they are rarely used correctly",
+        "50:11 warning x Generic.Formatting.MultipleStatementAlignment.NotSameWarning Equals sign not aligned with surrounding assignments; expected 2 spaces but found 1 space",
+        "50:13 warning - WordPress.WP.I18n.MismatchedPlaceholders Mismatched placeholders is probably an error",
+        "50:13 error - WordPress.WP.I18n.MissingTranslatorsComment A function call to _n() with texts containing placeholders was found, but was not accompanied by a \"translators:\" comment on the line above to clarify the meaning of the placeholders.",
+        "51:18 error - WordPress.WP.I18n.InterpolatedVariableText The $$text parameter must not contain interpolated variables or expressions. Found: $$a",
+        "52:11 warning x Generic.Formatting.MultipleStatementAlignment.NotSameWarning Equals sign not aligned with surrounding assignments; expected 2 spaces but found 1 space",
+        "52:13 warning x Generic.Strings.UnnecessaryHeredoc.Found Detected heredoc without interpolation or expressions. Use nowdoc syntax instead",
+        "53:1 error - WordPress.WP.EnqueuedResources.NonEnqueuedScript Scripts must be registered/enqueued via wp_enqueue_script()",
+        "55:17 warning x Universal.Operators.StrictComparisons.LooseEqual Loose comparisons are not allowed. Expected: \"===\"; Found: \"==\"",
+        "55:44 error x Modernize.FunctionCalls.Dirname.FileConstant Use the __DIR__ constant instead of calling dirname(__FILE__) (PHP >= 5.3)",
+        "59:1 error - WordPress.WP.EnqueuedResources.NonEnqueuedScript Scripts must be registered/enqueued via wp_enqueue_script()",
+        "59:37 error x Squiz.PHP.EmbeddedPhp.NoSemicolon Inline PHP statement must end with a semicolon",
+        "59:48 error - WordPress.Security.EscapeOutput.OutputNotEscaped All output should be run through an escaping function (see the Security sections in the WordPress Developer Handbooks), found '$$x'.",
+        "61:15 error - WordPress.WP.DeprecatedParameterValues.Found The parameter value \"siteurl\" has been deprecated since WordPress version 2.2.0. Use the \"url\" argument instead.",
+        "63:1 error - WordPress.WP.DeprecatedFunctions.like_escapeFound like_escape() has been deprecated since WordPress version 4.0.0. Use wpdb::esc_like() instead.",
+        "64:1 error x PEAR.Functions.FunctionCallSignature.SpaceBeforeOpenBracket Space before opening parenthesis of function call prohibited",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "WordPress-Core orders.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\n/**\n * Shows the orders of a shop\n */\n\nif ( !defined('ABSPATH') ) exit;\n\nclass Order_List extends WP_List_Table {\n\tpublic $$perPage = 200;\n\n\tfunction getRows( $$status, $$limit=20 ) {\n\t\tglobal $$wpdb, $$post;\n\t\t$$table = $$wpdb->prefix.'orders';\n\t\t$$rows  = $$wpdb->get_results( \"SELECT * FROM $$table WHERE status = '$$status' LIMIT $$limit\" );\n\t\t$$one = $$wpdb->get_row( $$wpdb->prepare( \"SELECT * FROM {$$wpdb->posts} WHERE post_title = '%s' AND ID IN (%d)\", $$status, 1, 2 ) );\n\t\t$$post = null;\n\t\tif ( $$status == 'open' || in_array( $$status, array( 'a', 'b' ) ) ) {\n\t\t\treturn $$rows;\n\t\t}\n\t\telse {\n\t\t\treturn array('rows'=>$$rows, 'one' => $$one,\n\t\t\t\t'more' => true );\n\t\t}\n\t}\n\n\t/**\n\t * Handles the form.\n\t *\n\t * @param string $$name\n\t */\n\tpublic function save( $$name, $$extra ) {\n\t\tif ( isset( $$_POST['order'] ) ) {\n\t\t\tupdate_option( 'order', $$_POST['order'] );\n\t\t}\n\t\t$$id = (int) $$_GET['id'];\n\t\tif ( wp_verify_nonce( sanitize_key( $$_REQUEST['nonce'] ), 'save' ) ) {\n\t\t\t$$note = sanitize_text_field( $$_POST['note'] );\n\t\t\t$$safe = sanitize_text_field( wp_unslash( $$_POST['safe'] ?? '' ) );\n\t\t}\n\t\techo \"<b>$$name</b>\", $$id, esc_html( $$extra );\n\t\techo '<a href=\"' . get_permalink() . '\">' . esc_url( $$extra ) . '</a>';\n\t\t_e( 'Saved', 'shop' );\n\t\tprintf( esc_html__( '%s of %s orders', 'shop' ), $$id, $$name );\n\t\tdo_action( 'orderSaved', $$id );\n\t\twp_redirect( 'https://example.com' );\n\t}\n}\n", "WordPress-Core")? }
+    let want: Vec<str> = [
+        "1:1 error - WordPress.Files.FileName.InvalidClassFileName Class file names should be based on the class name with \"class-\" prepended. Expected class-order-list.php, but found code.php.",
+        "6:1 error x Generic.ControlStructures.InlineControlStructure.NotAllowed Inline control structures are not allowed",
+        "6:6 error x WordPress.WhiteSpace.OperatorSpacing.NoSpaceAfter Expected 1 space after \"!\"; 0 found",
+        "6:7 error x PEAR.Functions.FunctionCallSignature.SpaceAfterOpenBracket Expected 1 spaces after opening parenthesis; 0 found",
+        "6:24 error x PEAR.Functions.FunctionCallSignature.SpaceBeforeCloseBracket Expected 1 spaces before closing parenthesis; 0 found",
+        "9:12 error - WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase Member variable \"$$perPage\" is not in valid snake_case format, try \"$$per_page\"",
+        "11:5 error - Squiz.Scope.MethodScope.Missing Visibility must be declared on method \"getRows\"",
+        "11:38 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceBeforeEquals Incorrect spacing between argument \"$$limit\" and equals sign; expected 1 but found 0",
+        "11:38 error x Squiz.Functions.FunctionDeclarationArgumentSpacing.SpaceAfterEquals Incorrect spacing between default value and equals sign for argument \"$$limit\"; expected 1 but found 0",
+        "13:31 error x Squiz.Strings.ConcatenationSpacing.PaddingFound Concat operator must be surrounded by a single space",
+        "14:38 error - WordPress.DB.PreparedSQL.InterpolatedNotPrepared Use placeholders and $$wpdb->prepare(); found interpolated variable $$table at \"SELECT * FROM $$table WHERE status = '$$status' LIMIT $$limit\"",
+        "14:38 error - WordPress.DB.PreparedSQL.InterpolatedNotPrepared Use placeholders and $$wpdb->prepare(); found interpolated variable $$status at \"SELECT * FROM $$table WHERE status = '$$status' LIMIT $$limit\"",
+        "14:38 error - WordPress.DB.PreparedSQL.InterpolatedNotPrepared Use placeholders and $$wpdb->prepare(); found interpolated variable $$limit at \"SELECT * FROM $$table WHERE status = '$$status' LIMIT $$limit\"",
+        "15:14 warning x Generic.Formatting.MultipleStatementAlignment.NotSameWarning Equals sign not aligned with surrounding assignments; expected 3 spaces but found 1 space",
+        "15:32 warning - WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber Incorrect number of replacements passed to $$wpdb->prepare(). Found 3 replacement parameters, expected 2.",
+        "15:48 error - WordPress.DB.PreparedSQLPlaceholders.QuotedSimplePlaceholder Simple placeholders should not be quoted in the query string in $$wpdb->prepare(). Found: '%s'.",
+        "16:15 warning x Generic.Formatting.MultipleStatementAlignment.NotSameWarning Equals sign not aligned with surrounding assignments; expected 2 spaces but found 1 space",
+        "17:22 warning x Universal.Operators.StrictComparisons.LooseEqual Loose comparisons are not allowed. Expected: \"===\"; Found: \"==\"",
+        "17:22 error - WordPress.PHP.YodaConditions.NotYoda Use Yoda Condition checks, you must.",
+        "17:35 warning - WordPress.PHP.StrictInArray.MissingTrueStrict Not using strict comparison for in_array; supply true for $$strict argument.",
+        "19:9 error x Squiz.ControlStructures.ControlSignature.SpaceAfterCloseBrace Expected 1 space after closing brace; newline found",
+        "21:25 error x NormalizedArrays.Arrays.ArrayBraceSpacing.SpaceAfterArrayOpenerMultiLine Expected a new line after the array opener in a multi line array. Found: no spaces",
+        "21:26 error x WordPress.Arrays.ArrayDeclarationSpacing.ArrayItemNoNewLine Each item in a multi-line array must be on a new line. Found: no spaces",
+        "21:32 warning x WordPress.Arrays.MultipleStatementAlignment.DoubleArrowNotAligned Array double arrow not aligned correctly; expected 15 space(s) between \"'rows'\" and double arrow, but found 0.",
+        "21:32 error x WordPress.WhiteSpace.OperatorSpacing.NoSpaceBefore Expected 1 space before \"=>\"; 0 found",
+        "21:32 error x WordPress.WhiteSpace.OperatorSpacing.NoSpaceAfter Expected 1 space after \"=>\"; 0 found",
+        "21:41 error x WordPress.Arrays.ArrayDeclarationSpacing.ArrayItemNoNewLine Each item in a multi-line array must be on a new line. Found: 1 space",
+        "22:24 warning x WordPress.Arrays.MultipleStatementAlignment.DoubleArrowNotAligned Array double arrow not aligned correctly; expected 24 space(s) between \"'more'\" and double arrow, but found 1.",
+        "22:27 error x NormalizedArrays.Arrays.CommaAfterLast.MissingMultiLineCloserSameLine There should be a comma after the last array item in a multi-line array.",
+        "22:32 error - WordPress.Arrays.ArrayIndentation.CloseBraceNotAligned Array closer not aligned correctly; expected 12 space(s) but found 31",
+        "22:32 error x NormalizedArrays.Arrays.ArrayBraceSpacing.SpaceBeforeArrayCloserMultiLine Expected a new line before the array closer in a multi line array. Found: 1 space",
+        "43:17 warning - WordPress.WP.I18n.MissingTranslatorsComment A function call to esc_html__() with texts containing placeholders was found, but was not accompanied by a \"translators:\" comment on the line above to clarify the meaning of the placeholders.",
+        "43:29 error x WordPress.WP.I18n.UnorderedPlaceholdersText Multiple placeholders in translatable strings should be ordered. Expected \"%1$$s, %2$$s\", but got \"%s, %s\" in '%s of %s orders'.",
+        "44:20 error - WordPress.NamingConventions.ValidHookName.NotLowercase Hook names should be lowercase. Expected: 'ordersaved', but found: 'orderSaved'.",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+
+test "WordPress-Core theme.php" {
+    let found = provide { std.sys.Fs.Empty } { found_in("<?php\n/**\n * Plugin Name: Sample\n * Text Domain: sample\n *\n * @package Sample\n */\n\nadd_action( 'init', function() {\n\tregister_post_type( 'a_very_long_post_type_name', array( 'public' => true ) );\n\tregister_post_type( 'wp_thing', [] );\n\twp_enqueue_script( 'sample', 'https://example.com/a.js' );\n\tadd_menu_page( 'A', 'A', 'administrator', 'a' );\n\twp_schedule_event( time(), 'often', 'x' );\n} );\n\nadd_filter( 'cron_schedules', 'sample_often' );\n\nfunction sample_often( $$schedules ) {\n\t$$schedules['often'] = array(\n\t\t'interval' => 5 * MINUTE_IN_SECONDS,\n\t\t'display' => __( 'Often' ),\n\t\t'x'      => 1,\n\t);\n\treturn $$schedules;\n}\n\nfunction sample_misc( $$string, $$class = NULL ) {\n\textract( $$string );\n\t$$a = @file_get_contents( 'https://example.com' );\n\t$$b = json_encode( $$a );\n\t$$c = date( 'Y-m-d', current_time( 'timestamp' ) );\n\t$$d = parse_url( $$a );\n\t$$e = strip_tags( $$b );\n\t$$f = rand( 1, 3 );\n\t$$g = base64_decode( $$b );\n\terror_log( print_r( $$a, true ) );\n\tini_set( 'display_errors', 0 );\n\tquery_posts( 'x' );\n\t$$q = new WP_Query( array( 'posts_per_page' => 500, 'meta_key' => 'x', 'tax_query' => [] ) );\n\tif ( $$a = $$b ) {\n\t\t$$i ++;\n\t}\n\tif ( strpos( $$a, $$b ) === FALSE and ! $$c )\n\t\t$$h = (integer)$$a;\n\twhile ( $$row = next( $$b ) ) :\n\t\t$$array[$$row] = $$array[ 'x' ];\n\tendwhile;\n\t$$list = $$a ?: $$b;\n\t$$text = _n( '%d item', 'items', $$a );\n\t$$other = __( \"Hello $$a\", 'sample' );\n\t$$html = <<<EOT\n<script src=\"x.js\"></script>\nEOT;\n\treturn ( $$a == $$b ) ? 'yes' : dirname( dirname( __FILE__ ) );\n}\n\n?>\n<script type=\"text/javascript\" src=\"<?php echo $$x ?>\"></script>\n<?php\nget_bloginfo( 'siteurl' );\nthe_post();\nlike_escape( $$a );\nunset ( $$a );\n", "WordPress-Core")? }
+    let want: Vec<str> = [
+        "9:1 error x PEAR.Functions.FunctionCallSignature.ContentAfterOpenBracket Opening parenthesis of a multi-line function call must be the last content on the line",
+        "9:21 error x PEAR.Functions.FunctionCallSignature.MultipleArguments Only one argument is allowed per line in a multi-line function call",
+        "9:21 error x Squiz.Functions.MultiLineFunctionDeclaration.SpaceAfterFunction Expected 1 space after FUNCTION keyword; 0 found",
+        "11:37 error x Universal.Arrays.DisallowShortArraySyntax.Found Short array syntax is not allowed",
+        "15:3 error x PEAR.Functions.FunctionCallSignature.CloseBracketLine Closing parenthesis of a multi-line function call must be on a line by itself",
+        "22:19 warning x WordPress.Arrays.MultipleStatementAlignment.DoubleArrowNotAligned Array double arrow not aligned correctly; expected 2 space(s) between \"'display'\" and double arrow, but found 1.",
+        "23:18 warning x WordPress.Arrays.MultipleStatementAlignment.DoubleArrowNotAligned Array double arrow not aligned correctly; expected 8 space(s) between \"'x'\" and double arrow, but found 6.",
+        "28:23 warning - Universal.NamingConventions.NoReservedKeywordParameterNames.stringFound It is recommended not to use reserved keyword \"string\" as function parameter name. Found: $$string",
+        "28:32 warning - Universal.NamingConventions.NoReservedKeywordParameterNames.classFound It is recommended not to use reserved keyword \"class\" as function parameter name. Found: $$class",
+        "28:41 error x Generic.PHP.LowerCaseConstant.Found TRUE, FALSE and NULL must be lowercase; expected \"null\" but found \"NULL\"",
+        "29:5 error - WordPress.PHP.DontExtract.extract_extract extract() usage is highly discouraged, due to the complexity and unintended issues it might cause.",
+        "32:10 error - WordPress.DateTime.RestrictedFunctions.date_date date() is affected by runtime timezone changes which can cause date/time to be incorrectly displayed. Use gmdate() instead.",
+        "32:25 warning - WordPress.DateTime.CurrentTimeTimestamp.Requested Calling current_time() with a $$type of \"timestamp\" or \"U\" is strongly discouraged as it will not return a Unix (UTC) timestamp. Please consider using a non-timestamp format or otherwise refactoring this code.",
+        "40:90 error x Universal.Arrays.DisallowShortArraySyntax.Found Short array syntax is not allowed",
+        "40:93 error x WordPress.Arrays.ArrayDeclarationSpacing.AssociativeArrayFound When a multi-item array is declared with explicit keys, each value should start on a new line.",
+        "41:13 warning - Generic.CodeAnalysis.AssignmentInCondition.Found Variable assignment found within a condition. Did you mean to do a comparison ?",
+        "41:13 error - Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure Assignments must be the first block of code on a line",
+        "42:12 warning x Universal.Operators.DisallowStandalonePostIncrementDecrement.PostIncrementFound Stand-alone post-increment statement found. Use pre-increment instead: ++$$i .",
+        "42:12 error x Generic.WhiteSpace.IncrementDecrementSpacing.SpaceAfterIncrement Expected no spaces between $$i and the increment operator; 1 found",
+        "44:5 error x Generic.ControlStructures.InlineControlStructure.NotAllowed Inline control structures are not allowed",
+        "44:31 error x Generic.PHP.LowerCaseConstant.Found TRUE, FALSE and NULL must be lowercase; expected \"false\" but found \"FALSE\"",
+        "45:14 error x Generic.Formatting.SpaceAfterCast.NoSpace Expected 1 space after cast statement; 0 found",
+        "45:14 error x PSR12.Keywords.ShortFormTypeKeywords.LongFound Short form type keywords must be used. Found: (integer)",
+        "46:18 warning - Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition Variable assignment found within a condition. Did you mean to do a comparison ?",
+        "47:15 error x WordPress.Arrays.ArrayKeySpacingRestrictions.NoSpacesAroundArrayKeys Array keys must be surrounded by spaces unless they contain a string or an integer.",
+        "47:30 error x WordPress.Arrays.ArrayKeySpacingRestrictions.SpacesAroundArrayKeys Array keys must NOT be surrounded by spaces if they only contain a string or an integer.",
+        "49:11 warning x Generic.Formatting.MultipleStatementAlignment.NotSameWarning Equals sign not aligned with surrounding assignments; expected 2 spaces but found 1 space",
+        "49:16 error - Universal.Operators.DisallowShortTernary.Found Using short ternaries is not allowed as they are rarely used correctly",
+        "50:11 warning x Generic.Formatting.MultipleStatementAlignment.NotSameWarning Equals sign not aligned with surrounding assignments; expected 2 spaces but found 1 space",
+        "50:13 warning - WordPress.WP.I18n.MismatchedPlaceholders Mismatched placeholders is probably an error",
+        "50:13 warning - WordPress.WP.I18n.MissingTranslatorsComment A function call to _n() with texts containing placeholders was found, but was not accompanied by a \"translators:\" comment on the line above to clarify the meaning of the placeholders.",
+        "51:18 error - WordPress.WP.I18n.InterpolatedVariableText The $$text parameter must not contain interpolated variables or expressions. Found: $$a",
+        "52:11 warning x Generic.Formatting.MultipleStatementAlignment.NotSameWarning Equals sign not aligned with surrounding assignments; expected 2 spaces but found 1 space",
+        "55:17 warning x Universal.Operators.StrictComparisons.LooseEqual Loose comparisons are not allowed. Expected: \"===\"; Found: \"==\"",
+        "55:35 error x Modernize.FunctionCalls.Dirname.Nested Pass the $$levels parameter to the dirname() call instead of using nested dirname() calls (PHP >= 7.0)",
+        "55:44 error x Modernize.FunctionCalls.Dirname.FileConstant Use the __DIR__ constant instead of calling dirname(__FILE__) (PHP >= 5.3)",
+        "59:37 error x Squiz.PHP.EmbeddedPhp.NoSemicolon Inline PHP statement must end with a semicolon",
+        "64:1 error x PEAR.Functions.FunctionCallSignature.SpaceBeforeOpenBracket Space before opening parenthesis of function call prohibited",
+    ]
+    assert std.text.join(found, "\n") == std.text.join(want, "\n")
+}
+

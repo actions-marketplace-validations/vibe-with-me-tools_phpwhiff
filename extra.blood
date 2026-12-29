@@ -1,0 +1,844 @@
+/// The rules of the Universal, Modernize and NormalizedArrays standards that the WordPress standards use.
+///
+/// Ported from PHPCSExtra 1.5.1, (c) 2020 PHPCSExtra Contributors.
+/// SPDX-License-Identifier: LGPL-3.0-or-later
+namespace whiff
+
+pub fn short_array(f: File, i: i64, mut r: Report) -> i64 {
+    if f.k(i) == T_OPEN_SHORT_ARRAY && f.is_array(i) { r.fix(f, i, "Found", "Short array syntax is not allowed") }
+    ON
+}
+
+struct SeenKey { whole: str, token: i64 }
+
+pub fn duplicate_key(f: File, i: i64, mut r: Report) -> i64 {
+    if f.array_ends(i) is .None { return ON }
+    // Before PHP 8 a missing key counted on from 0 after a negative one; since then it counts on from that key.
+    let old: Map<str, i64> = Map.new()
+    let new: Map<str, i64> = Map.new()
+    let old_top: Option<i64> = .None
+    let new_top: Option<i64> = .None
+    for item in f.args_of(i, 0) {
+        let arrow = f.double_arrow(item.start, item.end)
+        if arrow < 0 {
+            old_top = .Some((old_top ?? -1) + 1)
+            new_top = .Some((new_top ?? -1) + 1)
+            old.insert("${old_top ?? 0}", item.start)
+            new.insert("${new_top ?? 0}", item.start)
+            continue
+        }
+        let Some(key) = f.array_key(item.start, arrow - 1) else { continue }
+        let first = f.code_from(item.start)
+        let what = if key.whole { "integer" } else { "string" }
+        let was = old.get_cloned(key.text)
+        let is = new.get_cloned(key.text)
+        if was is .None && is is .None {
+            old.insert(key.text.clone(), item.start)
+            new.insert(key.text.clone(), item.start)
+            if key.whole {
+                let n = whole_number(key.text)
+                if n > (old_top ?? -1) { old_top = .Some(n) }
+                if new_top is .None || n > (new_top ?? 0) { new_top = .Some(n) }
+            }
+            continue
+        }
+        let line_was = f.line(f.code_from(was ?? 0))
+        let line_is = f.line(f.code_from(is ?? 0))
+        let text = "The value will be overwritten"
+        if was is .Some(_) && is is .Some(_) && line_was == line_is {
+            r.error(f, first, "Found", "Duplicate array key found. $text. The $what array key \"${key.shown()}\" was first seen on line $line_was")
+            continue
+        }
+        if was is .Some(_) {
+            r.error(f, first, if key.whole { "FoundForPHPlt80" } else { "Found" }, "Duplicate array key found. $text${if key.whole { " when using PHP < 8.0" } else { "" }}. The $what array key \"${key.shown()}\" was first seen on line $line_was")
+        }
+        if is is .Some(_) {
+            r.error(f, first, if key.whole { "FoundForPHPgte80" } else { "Found" }, "Duplicate array key found. $text${if key.whole { " when using PHP >= 8.0" } else { "" }}. The $what array key \"${key.shown()}\" was first seen on line $line_is")
+        }
+    }
+    ON
+}
+
+pub fn attribute_spacing(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let close = f.attribute_closer(i)
+    if close < 0 || close == i + 1 { return ON }
+    let next = f.next_not(S_SPACE, i + 1, f.n)
+    if p.attribute_newlines && f.line(i) != f.line(next) {
+        if f.line(i) + 1 != f.line(next) { r.fix(f, i, "BlankLineAtStart", "Blank line(s) found at the start of an attribute block") }
+    } else if f.wrong_gap(i, next, p.attribute_spacing) is .Some(g) {
+        r.error_if(f, i, g.fixable, "SpaceAfterOpener", "Expected ${g.want} after the attribute block opener. Found: ${g.found}.")
+    }
+    let prev = f.prev_not(S_SPACE, close - 1, 0)
+    if p.attribute_newlines && f.line(close) != f.line(prev) {
+        if f.line(close) - 1 != f.line(prev) { r.fix(f, close, "BlankLineAtEnd", "Blank line(s) found at the end of an attribute block") }
+    } else if f.wrong_gap(prev, close, p.attribute_spacing) is .Some(g) {
+        r.error_if(f, prev, g.fixable, "SpaceBeforeCloser", "Expected ${g.want} before the attribute block closer. Found: ${g.found}.")
+    }
+    ON
+}
+
+pub fn attribute_parentheses(f: File, i: i64, mut r: Report) -> i64 {
+    let close = f.attribute_closer(i)
+    if close < 0 { return ON }
+    let name: i64 = -1
+    let x = i + 1
+    while x <= close {
+        if f.k(x) == T_DOC_COMMENT_OPEN_TAG { x = f.comment_end(x) + 1; continue }
+        if f.blank(x) { x += 1; continue }
+        if f.is_in(x, S_NAMESPACED) { name = x }
+        else if f.k(x) == T_OPEN_PARENTHESIS && f.paren_closer(x) >= 0 { x = f.paren_closer(x) }
+        else if f.k(x) == T_COMMA || x == close {
+            if name < 0 { return ON }
+            let open = f.code_from(name + 1)
+            if f.k(open) == T_OPEN_PARENTHESIS && f.paren_closer(open) >= 0 && f.next_not(S_EMPTY_TOKENS, open + 1, f.paren_closer(open)) < 0 {
+                r.fix(f, open, "Found", "Parentheses not allowed when instantiating an attribute class without passing parameters")
+            }
+            if x == close || f.next_not(S_EMPTY_TOKENS, x + 1, close) < 0 { return ON }
+            name = -1
+        }
+        x += 1
+    }
+    ON
+}
+
+pub fn class_word_order(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let readonly_ = f.class_word(i, T_READONLY)
+    let final_ = f.class_word(i, T_FINAL)
+    let abstract_ = f.class_word(i, T_ABSTRACT)
+    if readonly_ < 0 || (final_ < 0) == (abstract_ < 0) { return ON }
+    let other = if final_ >= 0 { final_ } else { abstract_ }
+    let readonly_first = p.class_modifier_order == "readonly extendability"
+    if (readonly_ < other) == readonly_first { return ON }
+    let first = std.num.min(readonly_, other)
+    let second = std.num.max(readonly_, other)
+    r.fix(f, first, "Incorrect", "Class modifier keywords are not in the correct order. Expected: \"${f.string(second)} ${f.string(first)}\", found: \"${f.string(first)} ${f.string(second)}\"")
+    ON
+}
+
+pub fn anon_class_parentheses(f: File, i: i64, mut r: Report) -> i64 {
+    if f.k(f.code_from(i + 1)) != T_OPEN_PARENTHESIS { r.fix(f, i, "Missing", "Parenthesis required when creating a new anonymous class.") }
+    ON
+}
+
+pub fn constructor_return(f: File, i: i64, mut r: Report) -> i64 {
+    let scope = f.direct_scope(i, S_OO_SCOPE_TOKENS)
+    if scope < 0 { return ON }
+    let name = f.declared_name(i) ?? ""
+    let low = low_of(name)
+    let what = "A PHP 4-style constructor"
+    if low == "__construct" || low == "__destruct" { what = "A \"$low()\" magic method" } else {
+        let class = if f.k(scope) == T_ANON_CLASS { "" } else { f.declared_name(scope) ?? "" }
+        if class == "" || low_of(class) != low || f.namespace_at(i) != "" { return ON }
+    }
+    let h = f.function(i)
+    if h.returns != "" && h.return_token >= 0 { r.fix(f, h.return_token, "ReturnTypeFound", "$what can not declare a return type. Found: ${h.returns}") }
+    let end = f.scope_closer(i)
+    if f.scope_opener(i) < 0 || end < 0 { return ON }
+    let search = both(S_ANY_FUNCTION, set_of([T_RETURN]))
+    let x = f.next_in(search, f.scope_opener(i) + 1, end)
+    while x >= 0 {
+        if f.k(x) != T_RETURN && f.scope_closer(x) >= 0 { x = f.next_in(search, f.scope_closer(x) + 1, end); continue }
+        let next = f.next_not(S_EMPTY_TOKENS, x + 1, end)
+        if next >= 0 && f.k(next) != T_SEMICOLON && f.k(next) != T_CLOSE_TAG {
+            r.warn(f, x, "ReturnValueFound", "$what can not return a value. Found: \"${f.compact_text(x, f.statement_end(next, S_NONE), true)}\"")
+        }
+        x = f.next_in(search, x + 1, end)
+    }
+    ON
+}
+
+priv fn without_ampersand(s: str) -> str {
+    let out = s.clone()
+    while out.starts_with("&") { out = out[1..].clone() }
+    out
+}
+
+pub fn foreach_targets(f: File, i: i64, mut r: Report) -> i64 {
+    let open = f.paren_opener(i)
+    let close = f.paren_closer(i)
+    if open < 0 || close < 0 { return ON }
+    let as_ = f.next_kind(T_AS, open + 1, close)
+    if as_ < 0 { return ON }
+    let lists = set_of([T_LIST, T_OPEN_SHORT_ARRAY, T_CLOSE_SHORT_ARRAY])
+    let arrow = f.next_in(both(lists, set_of([T_DOUBLE_ARROW])), as_ + 1, close)
+    if arrow < 0 || f.k(arrow) != T_DOUBLE_ARROW { return ON }
+    let first = f.next_not(S_EMPTY_TOKENS, arrow + 1, close)
+    if first < 0 { return ON }
+    let key = without_ampersand(f.bare_text(as_ + 1, arrow - 1))
+    let values: Vec<str> = []
+    if f.is_in(first, lists) { for item in f.list_items(first) { if item.text != "" { values.push(item.text.clone()) } } } else { values.push(f.bare_text(arrow + 1, close - 1)) }
+    for v in values {
+        if without_ampersand(v) != key { continue }
+        r.fix(f, arrow, "NotUnique", "The variables used for the key and the value in a foreach assignment should be unique.Both the key and the value will currently be assigned to: \"$key\"")
+        break
+    }
+    ON
+}
+
+const S_LOOSER_THAN_NOT: [u64; 4] = both(both(S_ASSIGNMENT_TOKENS, S_BOOLEAN_OPERATORS), both(both(S_COMPARISON_TOKENS, S_OPERATORS), S_TERNARY))
+
+pub fn double_negative(f: File, i: i64, mut r: Report) -> i64 {
+    let count: i64 = 1
+    let last = i
+    let after = f.code_from(i + 1)
+    while after >= 0 && f.k(after) == T_BOOLEAN_NOT {
+        count += 1
+        last = after
+        after = f.code_from(after + 1)
+    }
+    if count == 1 { return ON }
+    let found = text_of(trim_both(f.compact_text(i, last, false)))
+    if count % 2 == 1 {
+        r.fix(f, i, "FoundTriple", "Triple negative (or more) detected. Use a singular not (!) operator instead. Found: $found")
+        return last
+    }
+    let fixable = true
+    if f.k(after) != T_OPEN_PARENTHESIS && after >= 0 {
+        let end = if f.nested(i) { f.paren_closer(f.inner_paren(i)) } else { f.statement_end(i, S_NONE) }
+        let x = after
+        while x < end {
+            if !f.blank(x) {
+                let k = f.k(x)
+                if k == T_INSTANCEOF { fixable = false; break }
+                if has(S_LOOSER_THAN_NOT, k) { break }
+                if f.scope_closer(x) >= 0 && (x == f.scope_opener(x) || x == f.scope_condition(x)) { x = f.scope_closer(x) }
+                else if f.bracket_opener(x) == x && f.bracket_closer(x) >= 0 { x = f.bracket_closer(x) }
+                else if k == T_OPEN_PARENTHESIS && f.paren_closer(x) >= 0 { x = f.paren_closer(x) }
+                else if k == T_ATTRIBUTE && f.attribute_closer(x) >= 0 { x = f.attribute_closer(x) }
+            }
+            x += 1
+        }
+    }
+    if fixable { r.fix(f, i, "FoundDouble", "Double negative detected. Use a (bool) cast  instead. Found: $found") }
+    else { r.error(f, i, "FoundDoubleWithInstanceof", "Double negative detected. Use a (bool) cast and parentheses around the instanceof expression instead. Found: $found") }
+    last
+}
+
+pub fn echo_sprintf(f: File, i: i64, mut r: Report) -> i64 {
+    let next = f.next_not(both(S_EMPTY_TOKENS, set_of([T_NS_SEPARATOR])), i + 1, f.n)
+    if next < 0 || f.k(next) != T_STRING { return ON }
+    let name = lower_text(f.text(next))
+    if name != "sprintf" && name != "vsprintf" { return ON }
+    let open = f.code_from(next + 1)
+    if open < 0 || f.k(open) != T_OPEN_PARENTHESIS || f.paren_closer(open) < 0 { return ON }
+    let after = f.code_from(f.paren_closer(open) + 1)
+    if after < 0 || (f.k(after) != T_SEMICOLON && f.k(after) != T_CLOSE_TAG) { return ON }
+    r.fix(f, next, "Found", "Unnecessary \"echo ${f.string(next)}(...)\" found. Use \"${if name == "sprintf" { "printf" } else { "vprintf" }}(...)\" instead.")
+    ON
+}
+
+const S_FINAL_SCOPES: [u64; 4] = set_of([T_CLASS, T_ANON_CLASS, T_ENUM])
+
+priv fn use_self(f: File, i: i64, code: str, found: str, mut r: Report) {
+    r.fix(f, i, code, "Use \"self\" instead of \"static\" when using late static binding in a final OO construct. Found: $found")
+}
+
+pub fn static_in_final(f: File, i: i64, mut r: Report) -> i64 {
+    let k = f.k(i)
+    if k == T_STRING && !f.is_ci(i, "static") { return ON }
+    if k == T_FUNCTION || k == T_FN {
+        let to = if f.scope_opener(i) >= 0 { f.scope_opener(i) } else { i }
+        let class = if k == T_FUNCTION { f.direct_scope(i, S_FINAL_SCOPES) } else { f.last_condition_in(i, S_FINAL_SCOPES) }
+        if class < 0 || (f.k(class) == T_CLASS && f.class_word(class, T_FINAL) < 0) { return to }
+        let h = f.function(i)
+        if h.returns == "" { return to }
+        let x = f.next_kind(T_STATIC, h.return_token, h.return_end + 1)
+        if x >= 0 { use_self(f, x, "ReturnType", "\"static\" return type", mut r) }
+        return to
+    }
+    let function = f.last_condition_in(i, set_of([T_FUNCTION, T_CLOSURE]))
+    if function < 0 || f.k(function) == T_CLOSURE { return ON }
+    let class = f.direct_scope(function, S_FINAL_SCOPES)
+    if class < 0 || (f.k(class) == T_CLASS && f.class_word(class, T_FINAL) < 0) { return ON }
+    let prev = f.code_before(i - 1)
+    if prev >= 0 && f.k(prev) == T_INSTANCEOF {
+        use_self(f, i, "InstanceOf", "\"${f.compact_text(f.code_before(prev - 1), i, true)}\"", mut r)
+        return ON
+    }
+    if prev >= 0 && f.k(prev) == T_NEW {
+        use_self(f, i, "NewInstance", "\"new static\"", mut r)
+        return ON
+    }
+    let next = f.code_from(i + 1)
+    if next >= 0 && f.k(next) == T_DOUBLE_COLON { use_self(f, i, "ScopeResolution", "\"${f.compact_text(i, f.code_from(next + 1), true)}\"", mut r) }
+    ON
+}
+
+pub fn class_keyword_case(f: File, i: i64, mut r: Report) -> i64 {
+    let t = f.text(i)
+    if t.len != 5 || !f.is_ci(i, "class") || f.is(i, "class") { return ON }
+    let next = f.code_from(i + 1)
+    if next >= 0 && f.k(next) == T_OPEN_PARENTHESIS { return ON }
+    let prev = f.code_before(i - 1)
+    if prev < 0 || f.k(prev) != T_DOUBLE_COLON { return ON }
+    r.fix(f, i, if has_lower(t) { "Mixedcase" } else { "Uppercase" }, "The ::class keyword for class name resolution must be in lowercase. Expected: '::class'; found: '::${text_of(t)}'")
+    ON
+}
+
+pub fn constant_word_order(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    if !f.is_class_constant(i) { return ON }
+    let final_: i64 = -1
+    let seen: i64 = -1
+    let x = i - 1
+    while x > 0 {
+        let k = f.k(x)
+        if k == T_FINAL { final_ = x } else if k == T_PUBLIC || k == T_PROTECTED || k == T_PRIVATE { seen = x } else if !f.blank(x) { break }
+        x -= 1
+    }
+    if final_ < 0 || seen < 0 || (seen < final_) == (p.constant_modifier_order == "visibility final") { return ON }
+    let first = std.num.min(final_, seen)
+    let second = std.num.max(final_, seen)
+    r.fix(f, first, "Incorrect", "Constant modifier keywords are not in the correct order. Expected: \"${f.string(second)} ${f.string(first)}\", found: \"${f.string(first)} ${f.string(second)}\"")
+    ON
+}
+
+pub fn magic_constant_case(f: File, i: i64, mut r: Report) -> i64 {
+    let t = f.text(i)
+    if has_lower(t) { r.fix(f, i, if has_upper(t) { "Mixedcase" } else { "Lowercase" }, "Magic constants should be in uppercase. Expected: ${upper_text(t)}; found: ${text_of(t)}") }
+    ON
+}
+
+pub fn lonely_if(f: File, i: i64, mut r: Report) -> i64 {
+    let open = f.scope_opener(i)
+    let close = f.scope_closer(i)
+    if open < 0 || close < 0 { return ON }
+    let inner = f.next_not(S_EMPTY_TOKENS, open + 1, close)
+    if inner < 0 || f.k(inner) != T_IF || f.scope_closer(inner) < 0 { return ON }
+    let fixable = true
+    let end = f.scope_closer(inner)
+    while true {
+        if f.k(end) != T_CLOSE_CURLY_BRACKET {
+            if f.k(end) == T_ENDIF {
+                let after = f.next_not(S_EMPTY_TOKENS, end + 1, close)
+                if f.k(after) == T_CLOSE_TAG { return ON }
+                if f.k(after) == T_SEMICOLON { end = after } else { fixable = false }
+            } else { end -= 1 }
+        }
+        let next = f.next_not(S_EMPTY_TOKENS, end + 1, close)
+        if next < 0 { break }
+        if f.k(next) != T_ELSE && f.k(next) != T_ELSEIF { return ON }
+        if f.scope_closer(next) < 0 {
+            next = f.next_not(S_EMPTY_TOKENS, next + 1, close)
+            if next < 0 || f.k(next) != T_IF || f.scope_closer(next) < 0 { return ON }
+        }
+        end = f.scope_closer(next)
+    }
+    if f.next_not(S_SPACE, end + 1, close) >= 0 { fixable = false }
+    if f.k(end) == T_SEMICOLON && f.k(f.prev_not(S_SPACE, end - 1, 0)) != T_ENDIF { fixable = false }
+    if f.line(open) != f.line(inner) {
+        let x = open + 1
+        while x < inner && f.line(x) == f.line(open) { x += 1 }
+        if f.next_not(S_SPACE, x, inner) >= 0 { fixable = false }
+    }
+    if f.paren_opener(inner) < 0 || f.paren_closer(inner) < 0 { fixable = false }
+    r.error_if(f, i, fixable, "Found", "If control structure block found as the only statement within an \"else\" block. Use elseif instead.")
+    ON
+}
+
+const S_SKIPPED_SCOPES: [u64; 4] = set_of([T_START_HEREDOC, T_START_NOWDOC, T_ANON_CLASS, T_CLOSURE, T_FN])
+const S_DECLARED: [u64; 4] = both(S_SKIPPED_SCOPES, both(S_OO_SCOPE_TOKENS, set_of([T_FUNCTION])))
+
+pub fn functions_or_classes(f: File, mut r: Report) -> i64 {
+    let function: i64 = -1
+    let class: i64 = -1
+    let functions: i64 = 0
+    let classes: i64 = 0
+    let x: i64 = 0
+    while x < f.n {
+        let k = f.k(x)
+        if k != T_OPEN_CURLY_BRACKET && f.bracket_opener(x) == x && f.bracket_closer(x) >= 0 { x = f.bracket_closer(x) }
+        else if k == T_OPEN_PARENTHESIS && f.paren_closer(x) >= 0 { x = f.paren_closer(x) }
+        else if k == T_DOC_COMMENT_OPEN_TAG { x = f.comment_end(x) }
+        else if has(S_DECLARED, k) {
+            if has(S_SKIPPED_SCOPES, k) && f.scope_condition(x) == x && f.scope_closer(x) >= 0 { x = f.scope_closer(x) + 1; continue }
+            if k == T_FUNCTION {
+                if function < 0 { function = x }
+                functions += 1
+            } else {
+                if class < 0 { class = x }
+                classes += 1
+            }
+            if f.scope_closer(x) >= 0 { x = f.scope_closer(x) }
+        }
+        x += 1
+    }
+    if functions > 0 && classes > 0 {
+        r.error(f, std.num.max(function, class), "Mixed", "A file should either contain function declarations or OO structure declarations, but not both. Found $functions function declaration(s) and $classes OO structure declaration(s). The first function declaration was found on line ${f.line(function)}; the first OO declaration was found on line ${f.line(class)}")
+    }
+    f.n
+}
+
+pub fn namespace_braces(f: File, i: i64, mut r: Report) -> i64 {
+    if f.declares_namespace(i) && f.scope_condition(i) == i { r.error(f, i, "Forbidden", "Namespace declarations using the curly brace syntax are not allowed.") }
+    ON
+}
+
+pub fn nameless_namespace(f: File, i: i64, mut r: Report) -> i64 {
+    if f.declared_namespace(i) is .Some(name) && name == "" { r.error(f, i, "Forbidden", "Namespace declarations without a namespace name are not allowed.") }
+    ON
+}
+
+pub fn one_namespace(f: File, i: i64, mut r: Report) -> i64 {
+    if !f.declares_namespace(i) { return ON }
+    let x = f.next_kind(T_NAMESPACE, 0, i)
+    while x >= 0 {
+        if f.declares_namespace(x) {
+            r.error(f, i, "MultipleFound", "There should be only one namespace declaration per file. The first declaration was found on line ${f.line(x)}")
+            return ON
+        }
+        x = f.next_kind(T_NAMESPACE, x + 1, i)
+    }
+    ON
+}
+
+const RESERVED: [str; 94] = [
+    "abstract", "and", "array", "as", "break", "callable", "case", "catch", "class", "clone", "const",
+    "continue", "declare", "default", "die", "do", "echo", "else", "elseif", "empty", "enddeclare", "endfor",
+    "endforeach", "endif", "endswitch", "endwhile", "enum", "eval", "exit", "extends", "final", "finally",
+    "fn", "for", "foreach", "function", "global", "goto", "if", "implements", "include", "include_once",
+    "instanceof", "insteadof", "interface", "isset", "list", "match", "namespace", "new", "or", "print",
+    "private", "protected", "public", "readonly", "require", "require_once", "return", "static", "switch",
+    "throw", "trait", "try", "unset", "use", "var", "while", "xor", "yield", "__CLASS__", "__DIR__",
+    "__FILE__", "__FUNCTION__", "__LINE__", "__METHOD__", "__NAMESPACE__", "__TRAIT__", "int", "float",
+    "bool", "string", "true", "false", "null", "void", "iterable", "object", "resource", "mixed", "numeric",
+    "never", "parent", "self",
+]
+
+pub fn reserved_parameter(f: File, i: i64, mut r: Report) -> i64 {
+    for q in f.parameters(i) {
+        let name = f.string(q.token)
+        let low = low_of(name.replace("$$", ""))
+        for word in RESERVED {
+            if low_of(word) == low { r.warn(f, q.token, "${low}Found", "It is recommended not to use reserved keyword \"$word\" as function parameter name. Found: $name") }
+        }
+    }
+    ON
+}
+
+pub fn short_ternary(f: File, i: i64, mut r: Report) -> i64 {
+    if f.k(f.code_from(i + 1)) == T_INLINE_ELSE { r.error(f, i, "Found", "Using short ternaries is not allowed as they are rarely used correctly") }
+    ON
+}
+
+const S_STEPPED: [u64; 4] = both(S_NAMESPACED, set_of([T_VARIABLE, T_PARENT, T_SELF, T_STATIC, T_DOUBLE_COLON, T_OBJECT_OPERATOR]))
+
+pub fn post_increment(f: File, i: i64, mut r: Report) -> i64 {
+    if f.nested(i) { return ON }
+    let start = f.statement_start(i, S_NONE)
+    let end = f.statement_end(i, S_NONE)
+    if f.is_in(end, S_STEPS) { end = f.code_from(end + 1) }
+    if f.k(end) != T_SEMICOLON && f.k(end) != T_CLOSE_TAG { return end }
+    let count: i64 = 0
+    let last: u8 = NOTHING
+    let x = start
+    while x < end {
+        let k = f.k(x)
+        if f.blank(x) { x += 1; continue }
+        if has(S_STEPS, k) { count += 1; last = k }
+        else if has(S_STEPPED, k) { last = k }
+        else if k == T_OPEN_SQUARE_BRACKET && f.bracket_closer(x) >= 0 && (last == T_VARIABLE || last == T_STRING) { x = f.bracket_closer(x) }
+        else { return end }
+        x += 1
+    }
+    if count > 1 {
+        r.warn(f, i, "MultipleOperatorsFound", "Using multiple increment/decrement operators in a stand-alone statement is strongly discouraged. Found: ${f.compact_text(start, end - 1, true)}")
+        return end
+    }
+    let prev = f.prev_not(S_EMPTY_TOKENS, end - 1, start)
+    if prev != i || prev == start { return end }
+    let word = if f.k(i) == T_DEC { "decrement" } else { "increment" }
+    r.fix(f, i, "Post${capital(word)}Found", "Stand-alone post-$word statement found. Use pre-$word instead: ${f.string(i)}${f.compact_text(start, prev - 1, true)}.")
+    end
+}
+
+pub fn loose_comparison(f: File, i: i64, mut r: Report) -> i64 {
+    if f.k(i) == T_IS_EQUAL { r.fix(f, i, "LooseEqual", "Loose comparisons are not allowed. Expected: \"===\"; Found: \"${f.string(i)}\"") }
+    if f.k(i) == T_IS_NOT_EQUAL { r.fix(f, i, "LooseNotEqual", "Loose comparisons are not allowed. Expected: \"!==\"; Found: \"${f.string(i)}\"") }
+    ON
+}
+
+const S_TYPE_MARKS: [u64; 4] = set_of([T_TYPE_UNION, T_TYPE_INTERSECTION, T_TYPE_OPEN_PARENTHESIS, T_TYPE_CLOSE_PARENTHESIS])
+const S_PROPERTY_MODIFIERS: [u64; 4] = both(S_SCOPE_MODIFIERS, set_of([T_PUBLIC_SET, T_PROTECTED_SET, T_PRIVATE_SET, T_STATIC, T_VAR, T_READONLY, T_FINAL, T_ABSTRACT]))
+
+pub fn type_marks(f: File, i: i64, mut r: Report) -> i64 {
+    let k = f.k(i)
+    let (what, code) = match k {
+        T_TYPE_INTERSECTION => ("intersection", "IntersectionType"),
+        T_TYPE_OPEN_PARENTHESIS => ("DNF parenthesis open", "DNFOpen"),
+        T_TYPE_CLOSE_PARENTHESIS => ("DNF parenthesis close", "DNFClose"),
+        _ => ("union", "UnionType"),
+    }
+    let prev = f.code_before(i - 1)
+    let before = f.k(prev)
+    let want: i64 = 0
+    let check = !has(S_TYPE_MARKS, before)
+    if k == T_TYPE_OPEN_PARENTHESIS {
+        if before == T_COLON || before == T_CONST || has(S_PROPERTY_MODIFIERS, before) { want = 1 }
+        if before == T_OPEN_PARENTHESIS || before == T_COMMA { if f.line(prev) == f.line(i) { want = 1 } else { check = false } }
+    }
+    if check && f.wrong_gap(i, prev, want) is .Some(g) {
+        r.error_if(f, i, g.fixable, "${code}SpacesBefore", "Expected ${g.want} before the $what type separator. Found: ${g.found}")
+    }
+    let next = f.code_from(i + 1)
+    let after = f.k(next)
+    want = if k == T_TYPE_CLOSE_PARENTHESIS && (after == T_OPEN_CURLY_BRACKET || after == T_VARIABLE || after == T_STRING) { 1 } else { 0 }
+    if f.wrong_gap(i, next, want) is .Some(g) {
+        r.error_if(f, i, g.fixable, "${code}SpacesAfter", "Expected ${g.want} after the $what type separator. Found: ${g.found}")
+    }
+    ON
+}
+
+pub fn php_tag_case(f: File, i: i64, mut r: Report) -> i64 {
+    let t = f.text(i)
+    if has_upper(t) { r.fix(f, i, if has_lower(t) { "Mixedcase" } else { "Uppercase" }, "The php open tag should be in lowercase. Found: ${text_of(trim_both(t))}") }
+    ON
+}
+
+const S_IMPORT_ENDS: [u64; 4] = set_of([T_SEMICOLON, T_CLOSE_TAG])
+
+priv fn counted(n: u64, one: str, many: str) -> str { if n == 1 { "$n $one" } else { "$n $many" } }
+
+pub fn mixed_group_use(f: File, i: i64, mut r: Report) -> i64 {
+    if !f.is_import(i) { return ON }
+    let end = f.next_in(S_IMPORT_ENDS, i + 1, f.n)
+    if end < 0 || f.next_kind(T_OPEN_USE_GROUP, i + 1, end) < 0 { return ON }
+    let use_ = f.imports(i)
+    let parts: Vec<str> = []
+    if use_.names.len() > 0 { parts.push(counted(use_.names.len(), "namespace/OO name", "namespaces/OO names")) }
+    if use_.functions.len() > 0 { parts.push(counted(use_.functions.len(), "function", "functions")) }
+    if use_.constants.len() > 0 { parts.push(counted(use_.constants.len(), "constant", "constants")) }
+    if parts.len() < 2 { return ON }
+    let found = if parts.len() == 2 { "${parts[0]} and ${parts[1]}" } else { "${parts[0]}, ${parts[1]} and ${parts[2]}" }
+    r.error_if(f, i, f.next_in(S_COMMENT_TOKENS, i + 1, end) < 0, "Found", "Group use statements should import one type of construct. Mixed group use statement found importing $found.")
+    ON
+}
+
+priv fn is_import_word(f: File, i: i64) -> bool { f.is_ci(i, "function") || f.is_ci(i, "const") }
+
+priv fn space_after_word(f: File, i: i64, mut r: Report) {
+    let word = lower_text(f.text(i))
+    if f.wrong_gap(i, f.code_from(i + 1), 1) is .Some(g) {
+        r.error_if(f, i, g.fixable, "SpaceAfter${capital(word)}", "Expected ${g.want} after the \"$word\" keyword. Found: ${g.found}")
+    }
+}
+
+pub fn use_spacing(f: File, i: i64, mut r: Report) -> i64 {
+    if !f.is_import(i) { return ON }
+    let end = f.next_in(S_IMPORT_ENDS, i + 1, f.n)
+    if end < 0 { return ON }
+    space_after_word(f, i, mut r)
+    let x = f.next_kind(T_AS, i + 1, end)
+    while x >= 0 {
+        if f.blank(x - 1) {
+            let word = lower_text(f.text(x))
+            if f.wrong_gap(x, f.code_before(x - 1), 1) is .Some(g) {
+                r.error_if(f, x, g.fixable, "SpaceBefore${capital(word)}", "Expected ${g.want} before the \"$word\" keyword. Found: ${g.found}")
+            }
+            space_after_word(f, x, mut r)
+        }
+        x = f.next_kind(T_AS, x + 1, end)
+    }
+    let next = f.code_from(i + 1)
+    if is_import_word(f, next) {
+        space_after_word(f, next, mut r)
+        return ON
+    }
+    let open = f.next_kind(T_OPEN_USE_GROUP, i + 1, end)
+    if open < 0 { return ON }
+    let close = f.next_kind(T_CLOSE_USE_GROUP, open + 1, end)
+    x = f.next_not(S_EMPTY_TOKENS, open + 1, close)
+    while x >= 0 {
+        if is_import_word(f, x) { space_after_word(f, x, mut r) }
+        let comma = f.next_kind(T_COMMA, x + 1, close)
+        if comma < 0 { break }
+        x = f.next_not(S_EMPTY_TOKENS, comma + 1, close)
+    }
+    ON
+}
+
+pub fn use_word_case(f: File, i: i64, mut r: Report) -> i64 {
+    if !f.is_import(i) { return ON }
+    let next = f.code_from(i + 1)
+    if is_import_word(f, next) {
+        check_use_word(f, next, mut r)
+        return ON
+    }
+    let open = f.next_in(both(S_IMPORT_ENDS, set_of([T_OPEN_USE_GROUP])), i + 1, f.n)
+    if open < 0 || f.k(open) != T_OPEN_USE_GROUP { return ON }
+    let close = f.next_in(both(S_IMPORT_ENDS, set_of([T_CLOSE_USE_GROUP])), open + 1, f.n)
+    if close < 0 || f.k(close) != T_CLOSE_USE_GROUP { return ON }
+    let x = f.next_not(S_EMPTY_TOKENS, open + 1, close)
+    while x >= 0 {
+        if is_import_word(f, x) { check_use_word(f, x, mut r) }
+        let comma = f.next_kind(T_COMMA, x + 1, close)
+        if comma < 0 { break }
+        x = f.next_not(S_EMPTY_TOKENS, comma + 1, close)
+    }
+    ON
+}
+
+priv fn check_use_word(f: File, i: i64, mut r: Report) {
+    if has_upper(f.text(i)) { r.fix(f, i, "NotLowercase", "The \"${lower_text(f.text(i))}\" keyword when used in an import use statements must be lowercase.") }
+}
+
+pub fn use_backslash(f: File, i: i64, mut r: Report) -> i64 {
+    if !f.is_import(i) { return ON }
+    let end = f.next_in(both(S_IMPORT_ENDS, set_of([T_OPEN_USE_GROUP])), i + 1, f.n)
+    if end < 0 { return ON }
+    let x = i
+    while x >= 0 && f.check_backslash(x, end, false, mut r) { x = f.next_kind(T_COMMA, x + 1, end) }
+    if f.k(end) != T_OPEN_USE_GROUP { return ON }
+    x = end
+    end = f.next_kind(T_CLOSE_USE_GROUP, x + 1, f.n)
+    if end < 0 { return ON }
+    while x >= 0 && f.check_backslash(x, end, true, mut r) { x = f.next_kind(T_COMMA, x + 1, end) }
+    ON
+}
+
+priv fn File.check_backslash(f: File, i: i64, end: i64, group: bool, mut r: Report) -> bool {
+    let next = f.next_not(S_EMPTY_TOKENS, i + 1, end)
+    if next < 0 { return false }
+    if f.k(next) == T_STRING && is_import_word(f, next) {
+        next = f.next_not(S_EMPTY_TOKENS, next + 1, end)
+        if next < 0 { return false }
+    }
+    if f.k(next) == T_NS_SEPARATOR {
+        if group { r.fix(f, next, "LeadingBackslashFoundInGroup", "Parse error: partial import use statement in a use group starting with a leading backslash") }
+        else { r.fix(f, next, "LeadingBackslashFound", "An import use statement should never start with a leading backslash") }
+    }
+    true
+}
+
+pub fn useless_alias(f: File, i: i64, mut r: Report) -> i64 {
+    if !f.is_import(i) { return ON }
+    let end = f.next_in(S_IMPORT_ENDS, i + 1, f.n)
+    if end < 0 || f.next_kind(T_AS, i + 1, end) < 0 { return ON }
+    let use_ = f.imports(i)
+    f.check_aliases(i, end, use_.names, false, mut r)
+    f.check_aliases(i, end, use_.functions, false, mut r)
+    f.check_aliases(i, end, use_.constants, true, mut r)
+    ON
+}
+
+priv fn File.check_aliases(f: File, i: i64, end: i64, list: Vec<Import>, exact: bool, mut r: Report) {
+    for item in list {
+        let short = without_root(item.name[(last_of(item.name, "\\") ?? 0)..].clone())
+        if short != item.alias && (exact || low_of(short) != low_of(item.alias)) { continue }
+        let x = f.next_kind(T_AS, i + 1, end)
+        while x >= 0 {
+            let alias = f.code_from(x + 1)
+            let prev = f.code_before(x - 1)
+            if alias >= 0 && f.k(alias) == T_STRING && f.is(alias, item.alias) && f.k(prev) == T_STRING && f.is(prev, short) {
+                r.error_if(f, alias, f.next_in(S_COMMENT_TOKENS, prev + 1, alias) < 0, "Found", "Useless alias \"${item.alias}\" found for import of \"${item.name}\"")
+                break
+            }
+            x = f.next_kind(T_AS, x + 1, end)
+        }
+    }
+}
+
+pub fn anon_class_spacing(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let next = f.code_from(i + 1)
+    if next < 0 || f.k(next) != T_OPEN_PARENTHESIS { return ON }
+    if f.wrong_gap(i, next, p.anon_class_spacing) is .Some(g) {
+        r.error_if(f, i, g.fixable, "Incorrect", "There must be ${g.want} between the class keyword and the open parenthesis for an anonymous class. Found: ${g.found}")
+    }
+    ON
+}
+
+const S_BEFORE_COMMA: [u64; 4] = both(S_BLOCK_OPENERS, set_of([T_OPEN_SHORT_ARRAY, T_OPEN_USE_GROUP, T_ATTRIBUTE]))
+const S_AFTER_COMMA: [u64; 4] = set_of([T_CLOSE_CURLY_BRACKET, T_CLOSE_SQUARE_BRACKET, T_CLOSE_PARENTHESIS, T_CLOSE_SHORT_ARRAY, T_CLOSE_USE_GROUP, T_ATTRIBUTE_END])
+
+/// The text of a token as part of a message; the original loses one of two percent signs in a row.
+priv fn quoted_token(b: [u8]) -> str { text_of(trim_both(b)).replace("%%", "%") }
+
+pub fn comma_spacing(f: File, i: i64, mut r: Report) -> i64 {
+    f.space_before_comma(i, mut r)
+    let next = f.next_not(S_SPACE, i + 1, f.n)
+    if next < 0 || f.k(next) == T_COMMA || f.is_in(next, S_AFTER_COMMA) { return ON }
+    let code = "NoSpaceAfter"
+    let where = f.comma_place(i)
+    if f.k(i + 1) == T_WHITESPACE {
+        let t = f.text(i + 1)
+        if t.len == 1 && t[0] == ' ' { return ON }
+        let e = t
+        while e.len > 0 && e[0] == ' ' { e = e[1..e.len] }
+        if same(e, f.eol.text()) { return ON }
+        code = "TooMuchSpaceAfter"
+        let coded = f.code_from(i + 1)
+        if f.is_in(next, S_COMMENT_TOKENS) && (coded < 0 || f.line(i) != f.line(coded)) { where = "CommaBeforeTrailingComment" }
+    }
+    if f.wrong_gap(i, next, 1) is .Some(g) {
+        r.error_if(f, i, g.fixable, "$code$where", "Expected ${g.want} between the comma and \"${quoted_token(f.text(next))}\". Found: ${g.found}")
+    }
+    ON
+}
+
+priv fn File.space_before_comma(f: File, i: i64, mut r: Report) {
+    let prev = f.prev_not(S_SPACE, i - 1, 0)
+    let coded = f.code_before(i - 1)
+    if prev != coded && f.k(coded) != T_COMMA && f.line(coded) != f.line(f.code_from(i + 1)) {
+        r.fix(f, i, "CommaAfterComment", "Comma found after comment, expected the comma after the end of the code")
+        return
+    }
+    if f.k(prev) == T_COMMA || f.is_in(prev, S_BEFORE_COMMA) { return }
+    let want: i64 = 0
+    if (f.k(coded) == T_END_HEREDOC || f.k(coded) == T_END_NOWDOC) && f.indent(coded) == 0 { want = NEWLINE }
+    if f.wrong_gap(i, prev, want) is .Some(g) {
+        r.error_if(f, i, g.fixable, "SpaceBefore${f.comma_place(i)}", "Expected ${g.want} between \"${quoted_token(f.text(prev))}\" and the comma. Found: ${g.found}")
+    }
+}
+
+priv fn File.comma_place(f: File, i: i64) -> str {
+    if !f.nested(i) { return if f.in_attribute(i) { "InAttributeBlock" } else { "" } }
+    let open = f.inner_paren(i)
+    let owner = f.owner_of(open)
+    let k = if owner >= 0 { f.k(owner) } else { f.k(f.code_before(open - 1)) }
+    if owner >= 0 {
+        return match k {
+            T_FUNCTION | T_CLOSURE | T_FN => "InFunctionDeclaration",
+            T_USE => "InClosureUse",
+            T_DECLARE => "InDeclare",
+            T_ANON_CLASS | T_ISSET | T_UNSET => "InFunctionCall",
+            _ => "",
+        }
+    }
+    if k == T_STRING || k == T_VARIABLE || k == T_SELF || k == T_STATIC || k == T_PARENT { "InFunctionCall" } else { "" }
+}
+
+const S_MAY_ALIGN: [u64; 4] = set_of([T_WHITESPACE, T_DOC_COMMENT_WHITESPACE, T_DOC_COMMENT_STRING, T_COMMENT, T_START_HEREDOC, T_START_NOWDOC, T_YIELD_FROM])
+
+pub fn inline_tabs(f: File, mut r: Report) -> i64 {
+    for x in 0..f.n {
+        let k = f.k(x)
+        if !has(S_MAY_ALIGN, k) || ((k == T_WHITESPACE || k == T_DOC_COMMENT_WHITESPACE) && f.column(x) == 1) { continue }
+        let t = f.source(x)
+        if k == T_COMMENT && f.column(x) == 1 && x > 0 && (f.k(x - 1) == T_COMMENT || f.is_in(x - 1, S_PHPCS_COMMENT_TOKENS)) { t = trim_start(t) }
+        if holds(t, '\t') { r.fix(f, x, "NonIndentTabsUsed", "Spaces must be used for mid-line alignment; tabs are not allowed") }
+    }
+    f.n
+}
+
+const S_LINE_STARTS: [u64; 4] = both(S_PHPCS_COMMENT_TOKENS, set_of([T_WHITESPACE, T_INLINE_HTML, T_DOC_COMMENT_WHITESPACE, T_COMMENT, T_END_HEREDOC, T_END_NOWDOC]))
+
+pub fn precision_alignment(f: File, p: Props, mut r: Report) -> i64 {
+    let indent = if p.precision_indent > 0 { p.precision_indent } else if f.tab_width > 0 { f.tab_width } else { 4 }
+    let eol = f.eol.text()
+    for x in 0..f.n {
+        let k = f.k(x)
+        if !has(S_LINE_STARTS, k) || f.column(x) != 1 || same(f.text(x), eol) { continue }
+        let more = x + 1 < f.n
+        if has(p.precision_ignored, k) || (more && f.is_in(x + 1, p.precision_ignored)) { continue }
+        let ends_line = p.precision_blank_lines && more && f.line(x) != f.line(x + 1)
+        let odd: i64 = 0
+        if k == T_WHITESPACE {
+            if ends_line { continue }
+            odd = f.length(x) % indent
+        } else if k == T_DOC_COMMENT_WHITESPACE {
+            if p.precision_blank_lines && more && same(f.text(x + 1), eol) && x + 2 < f.n && f.line(x) != f.line(x + 2) { continue }
+            odd = f.length(x) % indent
+            if odd != 0 && more && (f.k(x + 1) == T_DOC_COMMENT_STAR || f.k(x + 1) == T_DOC_COMMENT_CLOSE_TAG) { odd -= 1 }
+        } else {
+            let t = f.text(x)
+            let body = trim_start(t)
+            let doc = k == T_END_HEREDOC || k == T_END_NOWDOC
+            if (k == T_COMMENT || k == T_INLINE_HTML) && ends_line && body.len == 0 { continue }
+            odd = (if body.len == 0 { f.length(x) } else { (t.len - body.len).to_i64() }) % indent
+            if !doc && odd != 0 && body.len > 0 && body[0] == '*' { odd -= 1 }
+        }
+        if odd != 0 { r.warn_fix(f, x, "Found", "Found precision alignment of $odd spaces.") }
+    }
+    f.n
+}
+
+pub fn array_brace_spacing(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let Some((open, close)) = f.array_ends(i) else { return ON }
+    if f.k(i) == T_ARRAY && gap_setting(p.array_keyword_spacing) is .Some(want) {
+        if f.wrong_gap(i, open, want) is .Some(g) {
+            r.error_if(f, i, g.fixable, "SpaceAfterKeyword", "There should be ${g.want} between the \"array\" keyword and the open parenthesis. Found: ${g.found}")
+        }
+    }
+    let next = f.next_not(S_SPACE, open + 1, f.n)
+    if next == close {
+        if gap_setting(p.array_empty_spaces) is .Some(want) && f.wrong_gap(open, close, want) is .Some(g) {
+            r.error_if(f, open, g.fixable, "EmptyArraySpacing", "There should be ${g.want} between the array opener and closer for an empty array. Found: ${g.found}")
+        }
+        return ON
+    }
+    let prev = f.prev_not(S_SPACE, close - 1, 0)
+    let single = f.line(open) == f.line(close)
+    let Some(want) = gap_setting(if single { p.array_single_spaces } else { p.array_multi_spaces }) else { return ON }
+    let (what, code) = if single { ("single", "SingleLine") } else { ("multi", "MultiLine") }
+    if want == NEWLINE && !single && (f.k(next) == T_COMMENT || f.is_in(next, S_PHPCS_COMMENT_TOKENS)) && f.line(next) == f.line(open) {
+        open = next
+        next = f.next_not(S_SPACE, open + 1, f.n)
+    }
+    if f.wrong_gap(open, next, want) is .Some(g) {
+        r.error_if(f, open, g.fixable, "SpaceAfterArrayOpener$code", "Expected ${g.want} after the array opener in a $what line array. Found: ${g.found}")
+    }
+    if f.wrong_gap(close, prev, want) is .Some(g) {
+        r.error_if(f, close, g.fixable, "SpaceBeforeArrayCloser$code", "Expected ${g.want} before the array closer in a $what line array. Found: ${g.found}")
+    }
+    ON
+}
+
+pub fn last_comma(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let Some((open, close)) = f.array_ends(i) else { return ON }
+    let single = f.line(open) == f.line(close)
+    let action = if single { p.last_comma_single } else { p.last_comma_multi }
+    let last = f.prev_not(S_EMPTY_TOKENS, close - 1, open)
+    if last < 0 || last == open { return ON }
+    let what = if single { "single-line" } else { "multi-line" }
+    let code = if single { "SingleLine" } else if f.line(last) == f.line(close) { "MultiLineCloserSameLine" } else { "MultiLine" }
+    let comma = f.k(last) == T_COMMA
+    if action == "enforce" && !comma { r.fix(f, last, "Missing$code", "There should be a comma after the last array item in a $what array.") }
+    if action == "forbid" && comma { r.fix(f, last, "Found$code", "A comma after the last array item in a $what array is not allowed.") }
+    ON
+}
+
+/// The number of levels that a `dirname` call goes up; none when it can't be told.
+priv fn File.levels(f: File, a: Option<Arg>) -> Option<i64> {
+    let Some(arg) = a else { return .Some(1) }
+    if f.next_not(both(S_EMPTY_TOKENS, set_of([T_LNUMBER])), arg.start, arg.end + 1) >= 0 { .None } else { .Some(1) }
+}
+
+pub fn dirname_call(f: File, i: i64, mut r: Report) -> i64 {
+    if f.text(i).len != 7 || !f.is_ci(i, "dirname") { return ON }
+    let open = f.code_from(i + 1)
+    if open < 0 || f.k(open) != T_OPEN_PARENTHESIS || f.paren_owner(open) >= 0 || f.paren_closer(open) < 0 || f.in_attribute(i) { return ON }
+    let prev = f.code_before(i - 1)
+    if f.is_in(prev, S_OBJECT_OPERATORS) || f.k(prev) == T_NEW { return ON }
+    if f.k(prev) == T_NS_SEPARATOR {
+        let before = f.k(f.code_before(prev - 1))
+        if before == T_STRING || before == T_NAMESPACE { return ON }
+    }
+    let close = f.paren_closer(open)
+    let args = f.args(i)
+    if args.len() == 0 || args.len() > 2 { return ON }
+    let Some(path) = f.arg(args, 1, "path") else { return ON }
+    let levels = f.arg(args, 2, "levels")
+    if levels is .None && args.len() == 2 { return ON }
+    let text = f.args_text(path, true)
+    if up_of(text) == "__FILE__" {
+        let fixable = f.next_in(S_COMMENT_TOKENS, open + 1, close) < 0 && f.levels(levels) is .Some(_)
+        r.error_if(f, i, fixable, "FileConstant", "Use the __DIR__ constant instead of calling dirname(__FILE__) (PHP >= 5.3)")
+        return ON
+    }
+    let b = bytes_of(text)
+    if b.len > 0 && b[0] == '\\' { b = b[1..b.len] }
+    if b.len < 8 || lower_text(b[0..7]) != "dirname" || trim_start(b[7..b.len]).len == 0 || trim_start(b[7..b.len])[0] != '(' { return ON }
+    let inner = f.next_kind(T_STRING, path.start, path.end + 1)
+    let inner_open = f.next_kind(T_OPEN_PARENTHESIS, inner + 1, path.end + 1)
+    let inner_close = f.paren_closer(inner_open)
+    if inner_close < 0 || (inner_close != path.end && f.next_not(S_EMPTY_TOKENS, inner_close + 1, path.end + 1) >= 0) { return ON }
+    let fixable = true
+    let x = open + 1
+    while x < close {
+        if f.is_in(x, S_COMMENT_TOKENS) { fixable = false; break }
+        if f.k(x) == T_OPEN_PARENTHESIS && f.paren_closer(x) >= 0 { x = f.paren_closer(x) }
+        x += 1
+    }
+    if f.levels(levels) is .None || f.levels(f.arg(f.args(inner), 2, "levels")) is .None { fixable = false }
+    r.error_if(f, i, fixable, "Nested", r"Pass the $levels parameter to the dirname() call instead of using nested dirname() calls (PHP >= 7.0)")
+    ON
+}

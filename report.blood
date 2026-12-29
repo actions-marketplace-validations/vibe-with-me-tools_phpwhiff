@@ -1,0 +1,81 @@
+/// The findings of one file, as the rules make them.
+namespace whiff
+
+@derive(Copy, Eq)
+pub enum Level { Error, Warning }
+
+pub struct Finding {
+    pub line: i32
+    pub column: i32
+    /// The rule that made it, in `SNIFFS`.
+    pub sniff: u8
+    pub level: Level
+    pub fixable: bool
+    /// Whether `code` is the full code and not only its last part.
+    pub full: bool
+    pub severity: i64
+    pub code: str
+    pub text: str
+}
+
+/// A class that a file declares, for the rule that looks for two of the same name.
+pub struct ClassName { pub line: i64, pub column: i64, pub kind: str, pub name: str }
+
+/// What the nonce rule found in one scope: how far it looked, and where a check stands; -1 for none.
+pub struct Nonce { pub scope: i64, pub end: i64, pub at: i64 }
+
+pub struct Report {
+    pub classes: Vec<ClassName> = []
+    /// The token that `Report.lists` last looked up, and the lists that have it.
+    pub looked_up: i64 = -1
+    pub lists: u64 = 0
+    /// What the settings said about prefixes; the prefix rule fills it.
+    pub prefixes: Prefixes = Prefixes {}
+    /// Where the file has a check of a nonce, by scope; the nonce rule fills it.
+    pub nonces: Vec<Nonce> = []
+    /// The text domain that the domain rule checked last, whether it is fine, and whether it met a plugin's header.
+    pub new_domain: str = ""
+    pub domain_fine: bool = false
+    pub header_seen: bool = false
+    /// Whether messages about unsafe printing functions show: when they don't, their texts are checked instead.
+    pub unsafe_shows: bool = true
+    /// What PHP says is wrong with the file.
+    pub fault: Option<Fault> = .None
+    /// The rule at work.
+    pub sniff: u8 = 0
+    pub findings: Vec<Finding> = []
+}
+
+pub fn Report.add(mut r: Report, f: File, i: i64, level: Level, fixable: bool, full: bool, code: str, text: str) {
+    r.findings.push(Finding {
+        // An empty file has no token; its messages go to the very start.
+        line: std.num.max(f.line(i), 1).to_i32(), column: std.num.max(f.column(i), 1).to_i32(), sniff: r.sniff, level, fixable, full, severity: 5,
+        code: code.clone(), text: text.clone(),
+    })
+}
+
+pub fn Report.error(mut r: Report, f: File, i: i64, code: str, text: str) { r.add(f, i, .Error, false, false, code, text) }
+
+/// An error that `phpcbf` can fix.
+pub fn Report.fix(mut r: Report, f: File, i: i64, code: str, text: str) { r.add(f, i, .Error, true, false, code, text) }
+
+pub fn Report.warn(mut r: Report, f: File, i: i64, code: str, text: str) { r.add(f, i, .Warning, false, false, code, text) }
+
+pub fn Report.warn_fix(mut r: Report, f: File, i: i64, code: str, text: str) { r.add(f, i, .Warning, true, false, code, text) }
+
+/// An error that `phpcbf` can fix when `fixable` is on.
+pub fn Report.error_if(mut r: Report, f: File, i: i64, fixable: bool, code: str, text: str) { r.add(f, i, .Error, fixable, false, code, text) }
+
+/// A message of a lower rank than others, which shows only when it is asked for.
+pub fn Report.minor(mut r: Report, f: File, i: i64, code: str, text: str) {
+    r.warn(f, i, code, text)
+    r.findings[r.findings.len() - 1].severity = 3
+}
+
+/// A warning, or an error when `error` is on.
+pub fn Report.tell(mut r: Report, f: File, i: i64, error: bool, code: str, text: str) { r.add(f, i, if error { .Error } else { .Warning }, false, false, code, text) }
+
+/// A gap between two tokens: a number of characters, or `NEWLINE`.
+pub const NEWLINE: i64 = -1
+
+pub fn gap(n: i64) -> str { if n == NEWLINE { "newline" } else { "$n" } }

@@ -1,0 +1,114 @@
+/// Where statements start and end.
+namespace whiff
+
+priv const S_STATEMENT_STARTS: [u64; 4] = both(S_BLOCK_OPENERS, set_of([T_OPEN_SHORT_ARRAY, T_OPEN_TAG, T_OPEN_TAG_WITH_ECHO]))
+priv const S_STATEMENT_ENDS: [u64; 4] = set_of([T_CLOSE_TAG, T_COLON, T_COMMA, T_DOUBLE_ARROW, T_MATCH_ARROW, T_SEMICOLON])
+
+/// Closers of a scope that are a statement of their own.
+priv const S_SHARED_CLOSERS: [u64; 4] = set_of([
+    T_CLOSE_PARENTHESIS, T_END_NOWDOC, T_END_HEREDOC, T_BREAK, T_RETURN, T_CONTINUE, T_THROW, T_EXIT, T_GOTO,
+])
+
+priv const S_AFTER_STATEMENT: [u64; 4] = set_of([
+    T_COLON, T_COMMA, T_DOUBLE_ARROW, T_SEMICOLON, T_CLOSE_PARENTHESIS, T_CLOSE_SQUARE_BRACKET,
+    T_CLOSE_CURLY_BRACKET, T_CLOSE_SHORT_ARRAY, T_OPEN_TAG, T_CLOSE_TAG,
+])
+/// Ends that aren't part of the statement they end.
+priv const S_OUTSIDE_STATEMENT: [u64; 4] = set_of([
+    T_CLOSE_PARENTHESIS, T_CLOSE_SQUARE_BRACKET, T_CLOSE_CURLY_BRACKET, T_CLOSE_SHORT_ARRAY, T_OPEN_TAG, T_CLOSE_TAG,
+])
+
+pub const S_NONE: [u64; 4] = [0, 0, 0, 0]
+
+pub fn without(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    [a[0] & (b[0] ^ std.u64.MAX), a[1] & (b[1] ^ std.u64.MAX), a[2] & (b[2] ^ std.u64.MAX), a[3] & (b[3] ^ std.u64.MAX)]
+}
+
+/// The first token of the statement around `from`. Kinds in `ignore` don't start or end one.
+pub fn File.statement_start(f: File, from: i64, ignore: [u64; 4]) -> i64 {
+    let start = if from < 0 { 0 } else { from }
+    let starts = without(S_STATEMENT_STARTS, ignore)
+    let ends = without(S_STATEMENT_ENDS, ignore)
+    let owner = f.inner_cond(start)
+    if owner >= 0 && f.inner_cond_kind(start) == T_MATCH && f.same_nest(owner, start) {
+        let comma: i64 = -1
+        let nested = false
+        let opener = f.scope_opener(owner)
+        let x = start
+        while x > opener {
+            if x != start && f.k(x) == T_MATCH_ARROW { break }
+            if x != start && f.k(x) == T_COMMA { comma = x; x -= 1; continue }
+            if f.bracket_opener(x) >= 0 && x == f.bracket_closer(x) { x = f.bracket_opener(x) - 1; continue }
+            if f.paren_opener(x) >= 0 && x == f.paren_closer(x) { x = f.paren_opener(x) - 1; continue }
+            if f.bracket_opener(x) >= 0 && f.bracket_closer(x) > start { nested = true; break }
+            x -= 1
+        }
+        if !nested {
+            if x > opener && comma > x { x = comma }
+            let next = f.code_from(if x <= opener { opener + 1 } else { x + 1 })
+            return if next < 0 { start } else { next }
+        }
+    }
+    let last = start
+    while f.is_in(start, ends) || (f.scope_condition(start) >= 0 && start == f.scope_closer(start)) {
+        if f.scope_condition(start) >= 0 { start = f.scope_condition(start) } else { start -= 1 }
+        if start < 0 { return 0 }
+    }
+    let i = start
+    while i >= 0 {
+        let k = f.k(i)
+        if has(starts, k) || has(ends, k) { return last }
+        if f.scope_opener(i) >= 0 && i == f.scope_closer(i) && !has(S_SHARED_CLOSERS, k) { return last }
+        if f.bracket_opener(i) >= 0 && i == f.bracket_closer(i) { i = f.bracket_opener(i) }
+        else if f.paren_opener(i) >= 0 && i == f.paren_closer(i) { i = f.paren_opener(i) }
+        else if k == T_CLOSE_USE_GROUP {
+            let o = f.prev_kind(T_OPEN_USE_GROUP, i - 1, 0)
+            if o >= 0 { i = o }
+        }
+        if !f.blank(i) { last = i }
+        i -= 1
+    }
+    0
+}
+
+/// The last token of the statement that starts at `from`. Kinds in `ignore` don't end one.
+pub fn File.statement_end(f: File, from: i64, ignore: [u64; 4]) -> i64 {
+    let start = if from < 0 { 0 } else { from }
+    let ends = without(S_AFTER_STATEMENT, ignore)
+    if f.k(start) != T_MATCH_ARROW {
+        let m = f.condition(start, T_MATCH)
+        if m >= 0 {
+            let before = true
+            let arrow = f.prev_kind(T_MATCH_ARROW, start - 1, f.scope_opener(m))
+            if arrow >= 0 && f.next_kind(T_COMMA, arrow + 1, start) < 0 { before = false }
+            if before {
+                let next = f.next_kind(T_MATCH_ARROW, start + 1, f.scope_closer(m))
+                if next >= 0 { start = next }
+            }
+        }
+    }
+    let last = start
+    let i = start
+    while i < f.n {
+        let k = f.k(i)
+        if i != start && has(ends, k) { return if has(S_OUTSIDE_STATEMENT, k) { last } else { i } }
+        if f.scope_closer(i) >= 0 && (i == f.scope_opener(i) || i == f.scope_condition(i)) {
+            if k == T_FN {
+                last = f.scope_closer(i)
+                // The closer itself may end the statement too.
+                i = f.scope_closer(i)
+                continue
+            }
+            if i == start && has(S_SCOPE_OPENERS, k) { return f.scope_closer(i) }
+            i = f.scope_closer(i)
+        } else if f.bracket_closer(i) >= 0 && i == f.bracket_opener(i) { i = f.bracket_closer(i) }
+        else if f.paren_closer(i) >= 0 && i == f.paren_opener(i) { i = f.paren_closer(i) }
+        else if k == T_OPEN_USE_GROUP {
+            let e = f.next_kind(T_CLOSE_USE_GROUP, i + 1, f.n)
+            if e >= 0 { i = e }
+        }
+        if !f.blank(i) { last = i }
+        i += 1
+    }
+    f.n - 1
+}

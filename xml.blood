@@ -1,0 +1,142 @@
+/// Just enough XML to read a ruleset.
+namespace whiff
+
+pub struct Attr { pub name: str, pub value: str }
+
+pub struct Element {
+    pub name: str
+    pub attrs: Vec<Attr> = []
+    /// The text directly inside it.
+    pub text: str = ""
+    pub children: Vec<Element> = []
+}
+
+/// The document isn't well formed.
+pub struct BadXml { pub line: u64, pub what: str }
+
+/// The value of attribute `name`; `.None` when it isn't there.
+pub fn Element.attr(e: Element, name: str) -> Option<str> {
+    for a in e.attrs { if a.name == name { return .Some(a.value.clone()) } }
+    .None
+}
+
+priv struct Reader { at: u64 = 0 }
+
+priv fn bad(b: [u8], at: u64, what: str) -> BadXml {
+    let line: u64 = 1
+    for c in b[0..std.num.min(at, b.len)] { if c == '\n' { line += 1 } }
+    BadXml { line, what: what.clone() }
+}
+
+priv fn starts(b: [u8], at: u64, s: str) -> bool {
+    let w: [u8] = s
+    at + w.len <= b.len && b[at..(at + w.len)] == w
+}
+
+priv fn Reader.skip_to(mut r: Reader, b: [u8], end: str) fails { BadXml } {
+    let found = find_in(b[r.at..b.len], end)
+    if found is .Some(n) { r.at += n + end.len() } else { fail bad(b, r.at, "'$end' is missing") }
+}
+
+/// Passes over comments, declarations and white space between elements.
+priv fn Reader.skip_misc(mut r: Reader, b: [u8]) fails { BadXml } {
+    while r.at < b.len {
+        if is_space(b[r.at]) { r.at += 1 }
+        else if starts(b, r.at, "<!--") { r.skip_to(b, "-->")? }
+        else if starts(b, r.at, "<?") { r.skip_to(b, "?>")? }
+        else if starts(b, r.at, "<!") { r.skip_to(b, ">")? }
+        else { return }
+    }
+}
+
+priv fn is_name(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ':' || c == '.' || c >= HIGH
+}
+
+priv fn Reader.name(mut r: Reader, b: [u8]) -> str fails { BadXml } {
+    let from = r.at
+    while r.at < b.len && is_name(b[r.at]) { r.at += 1 }
+    if r.at == from { fail bad(b, r.at, "a name is missing") }
+    text_of(b[from..r.at])
+}
+
+/// `b` with its entities replaced.
+priv fn plain(b: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    let i: u64 = 0
+    while i < b.len {
+        let rest = b[i..b.len]
+        if b[i] != '&' { out.push_byte(b[i]); i += 1; continue }
+        let end = find_in(rest, ";") ?? 0
+        let mark = match text_of(rest[0..end]) { "&lt" => "<", "&gt" => ">", "&amp" => "&", "&quot" => "\"", "&apos" => "'", _ => "" }
+        if mark == "" { out.push_byte('&'); i += 1 } else { out.push_str(mark); i += end + 1 }
+    }
+    text_of(out.view_of())
+}
+
+priv fn Reader.element(mut r: Reader, b: [u8]) -> Element fails { BadXml } {
+    let e = Element { name: r.name(b)? }
+    while true {
+        while r.at < b.len && is_space(b[r.at]) { r.at += 1 }
+        if starts(b, r.at, "/>") { r.at += 2; return e }
+        if starts(b, r.at, ">") { r.at += 1; break }
+        let name = r.name(b)?
+        while r.at < b.len && (is_space(b[r.at]) || b[r.at] == '=') { r.at += 1 }
+        let quote = peek(b, r.at)
+        if quote != '"' && quote != '\'' { fail bad(b, r.at, "the value of $name isn't in quotes") }
+        let from = r.at + 1
+        r.at = from
+        r.skip_to(b, if quote == '"' { "\"" } else { "'" })?
+        e.attrs.push(Attr { name, value: plain(b[from..(r.at - 1)]) })
+    }
+    let from = r.at
+    while true {
+        if r.at >= b.len { fail bad(b, r.at, "</${e.name}> is missing") }
+        if b[r.at] != '<' { r.at += 1; continue }
+        e.text.push(plain(b[from..r.at]))
+        if starts(b, r.at, "</") {
+            r.at += 2
+            let name = r.name(b)?
+            if name != e.name { fail bad(b, r.at, "</${e.name}> was expected, not </$name>") }
+            r.skip_to(b, ">")?
+            return e
+        }
+        if starts(b, r.at, "<!--") { r.skip_to(b, "-->")? }
+        else if starts(b, r.at, "<![CDATA[") {
+            let start = r.at + 9
+            r.skip_to(b, "]]>")?
+            e.text.push(text_of(b[start..(r.at - 3)]))
+        }
+        else if starts(b, r.at, "<?") { r.skip_to(b, "?>")? }
+        else {
+            r.at += 1
+            e.children.push(r.element(b)?)
+        }
+        from = r.at
+    }
+    e
+}
+
+/// Reads a document and answers its outermost element.
+pub fn read_xml(b: [u8]) -> Element fails { BadXml } {
+    let r = Reader {}
+    if starts(b, 0, "\u{FEFF}") { r.at = 3 }
+    r.skip_misc(b)?
+    if peek(b, r.at) != '<' { fail bad(b, r.at, "no element was found") }
+    r.at += 1
+    r.element(b)?
+}
+
+test "read a ruleset" {
+    let e = read_xml("<?xml version=\"1.0\"?>\n<!-- x --><ruleset name='A &amp; B'><rule ref=\"PSR12\"><exclude name=\"X.Y\"/></rule><arg value=\"sp\"/>\n</ruleset>")?
+    assert e.name == "ruleset"
+    assert (e.attr("name") ?? "") == "A & B"
+    assert e.children.len() == 2
+    assert (e.children[0].children[0].attr("name") ?? "") == "X.Y"
+}
+
+test "say where the document breaks" {
+    let line: u64 = 0
+    try { read_xml("<a>\n<b></a>")? } catch { BadXml { line: at, what } => { line = at; Element { name: "" } } }
+    assert line == 2
+}

@@ -1,0 +1,175 @@
+/// The rules of the WordPress standards about spaces.
+///
+/// Ported from WordPress Coding Standards 3.4.1, (c) 2009 John Godley and contributors. MIT, see LICENSE.
+namespace whiff
+
+pub fn space_before_cast(f: File, i: i64, mut r: Report) -> i64 {
+    if f.k(i - 1) != T_WHITESPACE && f.k(i - 1) != T_ELLIPSIS {
+        r.fix(f, i, "NoSpaceBeforeOpenParenthesis", "Expected a space before the type cast open parenthesis; none found")
+    }
+    ON
+}
+
+/// The space on one side of an operator; `NEWLINE` when it goes over the end of the line.
+priv fn File.side(f: File, i: i64, step: i64) -> i64 {
+    if f.k(i + step) != T_WHITESPACE { 0 } else if f.has_token(i + step * 2) && f.line(i + step * 2) != f.line(i) { NEWLINE } else { f.length(i + step) }
+}
+
+pub fn object_operator_spacing(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let lines = p.wp_object_newlines
+    if lines && f.k(i) == T_DOUBLE_COLON {
+        let next = f.code_from(i + 1)
+        if f.k(next) == T_STRING && f.is_ci(next, "class") { lines = false }
+    }
+    let before = f.side(i, -1)
+    if before != 0 && (before != NEWLINE || !lines) { r.fix(f, i, "Before", "Space found before object operator") }
+    if i + 2 >= f.n { return ON }
+    let after = f.side(i, 1)
+    if after != 0 && (after != NEWLINE || !lines) { r.fix(f, i, "After", "Space found after object operator") }
+    ON
+}
+
+pub fn operator_spacing(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let k = f.k(i)
+    if k == T_DECLARE { return if f.paren_closer(i) < 0 { f.n } else { f.paren_closer(i) } }
+    if !f.is_operator(i) { return ON }
+    let lines = p.wp_operator_newlines
+    let next = f.next_not(S_SPACE, i + 1, f.n)
+    if k == T_BITWISE_AND {
+        let before = f.side(i, -1)
+        if f.k(i - 1) != T_WHITESPACE { r.fix(f, i, "NoSpaceBeforeAmp", "Expected 1 space before \"&\" operator; 0 found") }
+        else if before != 1 && (before != NEWLINE || !lines) { r.fix(f, i, "SpacingBeforeAmp", "Expected 1 space before \"&\" operator; ${gap(before)} found") }
+        if next < 0 { return ON }
+        let after = f.side(i, 1)
+        if f.k(i + 1) != T_WHITESPACE { r.fix(f, i, "NoSpaceAfterAmp", "Expected 1 space after \"&\" operator; 0 found") }
+        else if after != 1 && (after != NEWLINE || !lines) { r.fix(f, i, "SpacingAfterAmp", "Expected 1 space after \"&\" operator; ${gap(after)} found") }
+        return ON
+    }
+    let sign = f.string(i)
+    let short = k == T_INLINE_ELSE && f.k(i - 1) == T_INLINE_THEN
+    if f.k(i - 1) != T_WHITESPACE && !short { r.fix(f, i, "NoSpaceBefore", "Expected 1 space before \"$sign\"; 0 found") }
+    else if !has(S_ASSIGNMENT_TOKENS, k) || !p.wp_operator_assignments {
+        let prev = f.prev_not(S_SPACE, i - 1, 0)
+        let before = if f.line(prev) != f.line(i) { NEWLINE } else { f.length(i - 1) }
+        if before != 1 && (before != NEWLINE || !lines) {
+            r.error_if(f, i, !f.is_in(prev, S_COMMENT_TOKENS), "SpacingBefore", "Expected 1 space before \"$sign\"; ${gap(before)} found")
+        }
+    }
+    if next < 0 { return ON }
+    if f.k(i + 1) != T_WHITESPACE {
+        if k == T_INLINE_THEN && f.k(i + 1) == T_INLINE_ELSE { return ON }
+        r.fix(f, i, "NoSpaceAfter", "Expected 1 space after \"$sign\"; 0 found")
+        return ON
+    }
+    let after = f.side(i, 1)
+    if after != 1 && (after != NEWLINE || !lines) {
+        r.error_if(f, i, !(f.is_in(next, S_COMMENT_TOKENS) && after == NEWLINE), "SpacingAfter", "Expected 1 space after \"$sign\"; ${gap(after)} found")
+    }
+    ON
+}
+
+const S_NO_PARENS: [u64; 4] = set_of([T_DO, T_ELSE, T_TRY, T_FINALLY])
+const S_FINE_GAPS: [u64; 4] = both(S_CLOSED_SCOPES, set_of([T_DOC_COMMENT_OPEN_TAG, T_CLOSE_TAG, T_COMMENT]))
+
+pub fn wp_control_spacing(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let k = f.k(i)
+    if i + 1 < f.n && f.k(i + 1) != T_WHITESPACE && !(k == T_ELSE && f.k(i + 1) == T_COLON) {
+        r.fix(f, i, "NoSpaceAfterStructureOpen", "Space after opening control structure is required")
+    }
+    let open = f.scope_opener(i)
+    let close = f.scope_closer(i)
+    if open < 0 || close < 0 {
+        if k != T_WHILE { return ON }
+        open = -1
+        close = -1
+    }
+    let colon = open >= 0 && f.k(open) == T_COLON
+    if colon {
+        let space = f.k(open - 1) == T_WHITESPACE
+        if p.wp_before_colon == "required" && !space { r.fix(f, open, "NoSpaceBetweenStructureColon", "Space between opening control structure and T_COLON is required") }
+        if p.wp_before_colon == "forbidden" && space { r.fix(f, open - 1, "SpaceBetweenStructureColon", "Extra space between opening control structure and T_COLON found") }
+    }
+    let paren = f.code_from(i + 1)
+    if f.k(paren) != T_COLON && i + 1 == paren { r.fix(f, i, "NoSpaceBeforeOpenParenthesis", "No space before opening parenthesis is prohibited") }
+    if f.k(i + 1) == T_WHITESPACE && !f.is(i + 1, " ") {
+        r.fix(f, i, "ExtraSpaceBeforeOpenParenthesis", "Expected exactly one space before opening parenthesis; \"${f.string(i + 1)}\" found.")
+    }
+    let first = if paren < 0 { 1 } else { paren + 1 }
+    let filled = f.k(first) != T_CLOSE_PARENTHESIS
+    if filled {
+        if f.k(first) != T_WHITESPACE { r.fix(f, i, "NoSpaceAfterOpenParenthesis", "No space after opening parenthesis is prohibited") }
+        else if !f.is(first, " ") && !f.is(first, "\n") && !f.is(first, "\r\n") && !has(S_NO_PARENS, k) {
+            r.fix(f, i, "ExtraSpaceAfterOpenParenthesis", "Expected exactly one space after opening parenthesis; \"${f.string(first)}\" found.")
+        }
+    }
+    let end = f.paren_closer(paren)
+    if end >= 0 {
+        if filled {
+            if f.k(end - 1) != T_WHITESPACE { r.fix(f, end, "NoSpaceBeforeCloseParenthesis", "No space before closing parenthesis is prohibited") }
+            else if !f.is(end - 1, " ") && f.line(end) == f.line(f.code_before(end - 1) + 1) {
+                r.fix(f, i, "ExtraSpaceBeforeCloseParenthesis", "Expected exactly one space before closing parenthesis; \"${f.string(end - 1)}\" found.")
+            }
+            if f.k(end + 1) != T_WHITESPACE && open >= 0 && !colon {
+                r.fix(f, open, "NoSpaceAfterCloseParenthesis", "Space between opening control structure and closing parenthesis is required")
+            }
+        }
+        if f.paren_owner(paren) >= 0 && open >= 0 && f.line(end) != f.line(open) {
+            r.fix(f, paren, "OpenBraceNotSameLine", "Opening brace should be on the same line as the declaration")
+            return ON
+        }
+        if f.k(end + 1) == T_WHITESPACE && !f.is(end + 1, " ") {
+            r.fix(f, i, "ExtraSpaceAfterCloseParenthesis", "Expected exactly one space between closing parenthesis and opening control structure; \"${f.string(end + 1)}\" found.")
+        }
+    }
+    if p.wp_blank_line_check && open >= 0 { f.blank_lines_inside(open, close, mut r) }
+    if close >= 0 && p.wp_blank_line_after { f.blank_line_after(i, close, mut r) }
+    ON
+}
+
+priv fn File.blank_lines_inside(f: File, open: i64, close: i64, mut r: Report) {
+    let first = f.next_not(S_SPACE, open + 1, f.n)
+    if !f.is_in(first, S_FINE_GAPS) && f.line(first) > f.line(open) + 1 { r.fix(f, open, "BlankLineAfterStart", "Blank line found at start of control structure") }
+    if first == close { return }
+    let last = f.prev_not(S_SPACE, close - 1, 0)
+    let code = f.code_before(close - 1)
+    let check = if f.scope_condition(code) >= 0 { f.scope_condition(code) } else { last }
+    if f.is_in(check, S_FINE_GAPS) || f.line(last) > f.line(close) - 2 || f.k(first) == T_OPEN_TAG { return }
+    let x = close - 1
+    while x > last {
+        if f.line(x) < f.line(close) {
+            r.fix(f, x, "BlankLineBeforeEnd", "Blank line found at end of control structure")
+            return
+        }
+        x -= 1
+    }
+}
+
+/// `//end` or `// end`, in any case.
+priv fn is_end_note(b: [u8]) -> bool {
+    let low = lower_text(b)
+    low.starts_with("//end") || low.starts_with("// end")
+}
+
+priv fn File.blank_line_after(f: File, i: i64, closer: i64, mut r: Report) {
+    let k = f.k(i)
+    let close = closer
+    if k == T_MATCH {
+        let next = f.code_from(close + 1)
+        if next >= 0 && (f.k(next) == T_SEMICOLON || f.k(next) == T_COMMA) { close = next }
+    }
+    let after = f.next_not(S_SPACE, close + 1, f.n)
+    if after < 0 { return }
+    if f.k(after) == T_COMMENT || f.is_in(after, S_PHPCS_COMMENT_TOKENS) {
+        let next = f.code_from(close + 1)
+        if f.k(next) == T_ELSE || f.k(next) == T_ELSEIF { after = next }
+        if f.line(after) == f.line(close) && is_end_note(f.text(after)) {
+            close = after
+            after = f.next_not(S_SPACE, after + 1, f.n)
+        }
+    }
+    let kind = f.k(after)
+    if (kind == T_ELSE && k == T_IF) || (kind == T_WHILE && k == T_DO) || (kind == T_CATCH && k == T_TRY) || (kind == T_FINALLY && (k == T_CATCH || k == T_TRY)) || kind != T_CLOSE_CURLY_BRACKET { return }
+    let owner = f.scope_condition(after)
+    if owner < 0 || f.is_in(owner, S_CLOSED_SCOPES) || f.line(close) + 1 == f.line(after) { return }
+    r.fix(f, close, "BlankLineAfterEnd", "Blank line found after control structure")
+}

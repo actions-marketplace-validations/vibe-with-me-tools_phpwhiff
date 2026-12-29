@@ -1,0 +1,275 @@
+/// What a declaration says: a function's parameters and return type, a property's modifiers.
+namespace whiff
+
+/// One parameter of a function.
+pub struct Param {
+    pub token: i64
+    pub default_token: i64 = -1
+    pub equal_token: i64 = -1
+    pub default: str = ""
+    pub by_ref: bool = false
+    pub ref_token: i64 = -1
+    pub variadic: bool = false
+    pub variadic_token: i64 = -1
+    pub hint: str = ""
+    pub hint_token: i64 = -1
+    pub hint_end: i64 = -1
+    /// Whether it also declares a property.
+    pub property: bool = false
+    pub visibility_token: i64 = -1
+    pub set_visibility_token: i64 = -1
+    pub readonly_token: i64 = -1
+    pub comma_token: i64 = -1
+}
+
+priv const S_TYPE_PARTS: [u64; 4] = set_of([
+    T_NAMESPACE, T_NS_SEPARATOR, T_TYPE_UNION, T_TYPE_INTERSECTION, T_TYPE_OPEN_PARENTHESIS,
+    T_TYPE_CLOSE_PARENTHESIS, T_FALSE, T_TRUE, T_NULL, T_SELF, T_PARENT, T_STATIC, T_NULLABLE, T_STRING,
+])
+
+/// The parameters of the function, closure, arrow function or closure `use` at `i`.
+pub fn File.parameters(f: File, i: i64) -> Vec<Param> {
+    let out: Vec<Param> = []
+    let opener = if f.k(i) == T_USE { f.next_kind(T_OPEN_PARENTHESIS, i + 1, f.n) } else { f.paren_opener(i) }
+    if opener < 0 { return out }
+    let closer = f.paren_closer(opener)
+    if closer < 0 { return out }
+    let p = Param { token: -1 }
+    // `default_token` alone can't say this: a default may be missing.
+    let defaulted = false
+    let start = opener + 1
+    let x = start
+    while x <= closer {
+        let k = f.k(x)
+        if k != T_TYPE_OPEN_PARENTHESIS && f.paren_opener(x) >= 0 && f.paren_closer(x) >= 0 && f.paren_closer(x) != x {
+            x = f.paren_closer(x) + 1
+            continue
+        }
+        if f.bracket_opener(x) >= 0 && f.bracket_closer(x) != x {
+            x = f.bracket_closer(x) + 1
+            continue
+        }
+        match k {
+            T_ATTRIBUTE => if f.attribute_closer(x) > x { x = f.attribute_closer(x) },
+            T_BITWISE_AND => if !defaulted { p.by_ref = true; p.ref_token = x },
+            T_VARIABLE => { p.token = x },
+            T_ELLIPSIS => { p.variadic = true; p.variadic_token = x },
+            T_CALLABLE => f.add_hint(mut p, x),
+            T_PUBLIC | T_PROTECTED | T_PRIVATE => if !defaulted { p.property = true; p.visibility_token = x },
+            T_PUBLIC_SET | T_PROTECTED_SET | T_PRIVATE_SET => if !defaulted { p.property = true; p.set_visibility_token = x },
+            T_READONLY => if !defaulted { p.property = true; p.readonly_token = x },
+            T_CLOSE_PARENTHESIS | T_COMMA => if p.token >= 0 {
+                if defaulted {
+                    let from = if p.default_token < 0 { 0 } else { p.default_token }
+                    p.default = f.join(from, x - from).trim()
+                }
+                if k == T_COMMA { p.comma_token = x }
+                out.push(std.mem.replace(mut p, Param { token: -1 }))
+                start = x + 1
+                defaulted = false
+            },
+            T_EQUAL => {
+                p.default_token = f.code_from(x + 1)
+                p.equal_token = x
+                defaulted = true
+            },
+            _ => if has(S_TYPE_PARTS, k) && !defaulted && !(k == T_STRING && f.after_equals(x, opener)) {
+                if k == T_NULLABLE {
+                    p.hint.push("?")
+                    p.hint_end = x
+                } else { f.add_hint(mut p, x) }
+            },
+        }
+        x += 1
+    }
+    out
+}
+
+priv fn File.add_hint(f: File, mut p: Param, x: i64) {
+    if p.hint_token < 0 { p.hint_token = x }
+    p.hint.push(f.string(x))
+    p.hint_end = x
+}
+
+/// Whether an `=` comes between the last comma before `x` and `x`.
+priv fn File.after_equals(f: File, x: i64, opener: i64) -> bool {
+    let comma = f.prev_kind(T_COMMA, x, opener)
+    comma >= 0 && f.next_kind(T_EQUAL, comma, x) >= 0
+}
+
+pub struct Function {
+    pub visible: bool = false
+    pub scope: str = "public"
+    pub static_: bool = false
+    pub abstract_: bool = false
+    pub final_: bool = false
+    pub returns: str = ""
+    pub return_token: i64 = -1
+    pub return_end: i64 = -1
+    pub nullable: bool = false
+    pub has_body: bool = true
+}
+
+priv const S_PLAIN_EMPTY: [u64; 4] = set_of([T_WHITESPACE, T_COMMENT, T_DOC_COMMENT])
+priv const S_FUNCTION_WORDS: [u64; 4] = both(S_PLAIN_EMPTY, set_of([T_PUBLIC, T_PRIVATE, T_PROTECTED, T_STATIC, T_FINAL, T_ABSTRACT]))
+priv const S_CLOSURE_WORDS: [u64; 4] = both(S_PLAIN_EMPTY, set_of([T_STATIC]))
+priv const S_RETURN_PARTS: [u64; 4] = set_of([
+    T_STRING, T_CALLABLE, T_SELF, T_PARENT, T_STATIC, T_FALSE, T_TRUE, T_NULL, T_NAMESPACE, T_NS_SEPARATOR,
+    T_TYPE_UNION, T_TYPE_INTERSECTION, T_TYPE_OPEN_PARENTHESIS, T_TYPE_CLOSE_PARENTHESIS,
+])
+
+/// The modifiers and return type of the function at `i`.
+pub fn File.function(f: File, i: i64) -> Function {
+    let out = Function {}
+    let words = if f.k(i) == T_FUNCTION { S_FUNCTION_WORDS } else { S_CLOSURE_WORDS }
+    let x = i - 1
+    while x > 0 && f.is_in(x, words) {
+        match f.k(x) {
+            T_PUBLIC => { out.scope = "public"; out.visible = true },
+            T_PRIVATE => { out.scope = "private"; out.visible = true },
+            T_PROTECTED => { out.scope = "protected"; out.visible = true },
+            T_ABSTRACT => { out.abstract_ = true },
+            T_FINAL => { out.final_ = true },
+            T_STATIC => { out.static_ = true },
+            _ => {},
+        }
+        x -= 1
+    }
+    let closer = f.paren_closer(i)
+    if closer < 0 { return out }
+    let opener = f.scope_opener(i)
+    x = closer
+    while x < f.n {
+        let k = f.k(x)
+        if (opener < 0 && k == T_SEMICOLON) || (opener >= 0 && x == opener) { break }
+        if k == T_USE {
+            let j = f.code_from(x + 1)
+            if j >= 0 && f.k(j) == T_OPEN_PARENTHESIS {
+                if f.paren_closer(j) < 0 { break }
+                x = f.paren_closer(j) + 1
+                continue
+            }
+        }
+        if k == T_NULLABLE { out.nullable = true }
+        if has(S_RETURN_PARTS, k) {
+            if out.return_token < 0 { out.return_token = x }
+            out.returns.push(f.string(x))
+            out.return_end = x
+        }
+        x += 1
+    }
+    let body = if f.k(i) == T_FN { T_FN_ARROW } else { T_OPEN_CURLY_BRACKET }
+    out.has_body = f.k(f.next_in(set_of([body, T_SEMICOLON]), closer, f.n)) == body
+    out
+}
+
+/// The name of the class or function declared at `i`; `.None` for one without a name.
+pub fn File.declared_name(f: File, i: i64) -> Option<str> {
+    let k = f.k(i)
+    if k == T_ANON_CLASS || k == T_CLOSURE { return .None }
+    let stop = if f.paren_opener(i) >= 0 { f.paren_opener(i) } else if f.scope_opener(i) >= 0 { f.scope_opener(i) } else { f.n }
+    let x = f.next_kind(T_STRING, i, stop)
+    if x < 0 { .None } else { .Some(f.string(x)) }
+}
+
+@derive(Copy, Eq)
+pub enum Membership {
+    /// Not a property at all.
+    No,
+    /// In an interface or enum, which can't have one.
+    Misplaced,
+    Yes,
+}
+
+pub struct Member {
+    pub is: Membership
+    pub visible: bool = false
+    /// Whether it says who may write to it.
+    pub set_visible: bool = false
+    pub static_: bool = false
+    pub readonly_: bool = false
+    pub final_: bool = false
+    pub abstract_: bool = false
+    pub kind: str = ""
+    pub type_token: i64 = -1
+    pub type_end: i64 = -1
+}
+
+priv const S_BEFORE_MEMBER: [u64; 4] = set_of([T_SEMICOLON, T_OPEN_CURLY_BRACKET, T_CLOSE_CURLY_BRACKET, T_ATTRIBUTE_END])
+priv const S_MEMBER_WORDS: [u64; 4] = both(both(S_SCOPE_MODIFIERS, S_EMPTY_TOKENS), set_of([T_STATIC, T_VAR, T_READONLY, T_FINAL, T_ABSTRACT]))
+priv const S_MEMBER_TYPE: [u64; 4] = set_of([
+    T_STRING, T_CALLABLE, T_SELF, T_PARENT, T_FALSE, T_TRUE, T_NULL, T_NAMESPACE, T_NS_SEPARATOR, T_TYPE_UNION,
+    T_TYPE_INTERSECTION, T_TYPE_OPEN_PARENTHESIS, T_TYPE_CLOSE_PARENTHESIS,
+])
+
+/// What the declaration of the variable at `i` says, if it declares a property.
+pub fn File.member(f: File, i: i64, mut r: Report) -> Member {
+    let out = Member { is: .No }
+    let owner = f.inner_cond(i)
+    if owner < 0 { return out }
+    let k = f.k(owner)
+    if k == T_INTERFACE || k == T_ENUM {
+        if !f.nested(i) {
+            let word = lower_text(f.text(owner))
+            r.add(f, i, .Warning, false, true, "Internal.ParseError.${capital(f.string(owner))}HasMemberVar", "Possible parse error: ${word}s may not include member vars")
+            out.is = .Misplaced
+            return out
+        }
+    } else if k != T_CLASS && k != T_ANON_CLASS && k != T_TRAIT { return out }
+    let paren = f.inner_paren(i)
+    if paren > owner && f.paren_owner(paren) >= 0 && f.k(f.paren_owner(paren)) == T_FUNCTION { return out }
+    out.is = .Yes
+    let before = f.prev_in(S_BEFORE_MEMBER, i - 1, 0)
+    let x = if before < 0 { 1 } else { before + 1 }
+    while x < i && f.is_in(x, S_MEMBER_WORDS) {
+        match f.k(x) {
+            T_PUBLIC | T_PRIVATE | T_PROTECTED => { out.visible = true },
+            T_PUBLIC_SET | T_PROTECTED_SET | T_PRIVATE_SET => { out.set_visible = true },
+            T_STATIC => { out.static_ = true },
+            T_READONLY => { out.readonly_ = true },
+            T_FINAL => { out.final_ = true },
+            T_ABSTRACT => { out.abstract_ = true },
+            _ => {},
+        }
+        x += 1
+    }
+    while x < i && f.k(x) != T_VARIABLE {
+        if f.is_in(x, S_MEMBER_TYPE) {
+            out.type_end = x
+            if out.type_token < 0 { out.type_token = x }
+            out.kind.push(f.string(x))
+        }
+        x += 1
+    }
+    out
+}
+
+/// Whether the `&` at `i` makes a reference rather than a bitwise and.
+pub fn File.is_reference(f: File, i: i64) -> bool {
+    if f.k(i) != T_BITWISE_AND { return false }
+    let before = f.k(f.code_before(i - 1))
+    if before == T_FUNCTION || before == T_CLOSURE || before == T_FN || before == T_DOUBLE_ARROW || before == T_AS
+        || has(S_ASSIGNMENT_TOKENS, before) { return true }
+    let after = f.k(f.code_from(i + 1))
+    if after == T_NEW { return true }
+    let paren = f.inner_paren(i)
+    if paren >= 0 {
+        let last = f.paren_closer(paren)
+        let owner = f.paren_owner(last)
+        if owner >= 0 {
+            let k = f.k(owner)
+            if k == T_FUNCTION || k == T_CLOSURE || k == T_FN {
+                for p in f.parameters(owner) { if p.ref_token == i { return true } }
+            }
+        } else {
+            let p = f.prev_not(set_of([T_WHITESPACE]), paren - 1, 0)
+            if p >= 0 && f.k(p) == T_USE { return true }
+        }
+    }
+    if before == T_OPEN_PARENTHESIS || before == T_COMMA || before == T_OPEN_SHORT_ARRAY {
+        if after == T_VARIABLE { return true }
+        let skip = both(S_EMPTY_TOKENS, set_of([T_NS_SEPARATOR, T_SELF, T_PARENT, T_STATIC, T_STRING, T_NAMESPACE, T_DOUBLE_COLON]))
+        if f.k(f.next_not(skip, i + 1, f.n)) == T_VARIABLE { return true }
+    }
+    false
+}

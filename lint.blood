@@ -1,0 +1,100 @@
+/// Asks PHP itself whether files are valid, for the rule `Generic.PHP.Syntax`. The original starts PHP
+/// once for every file; this starts it a few times and hands each run many files.
+namespace whiff
+
+pub const SYNTAX: str = "Generic.PHP.Syntax"
+
+/// What is wrong with the syntax of a file.
+pub struct Fault { pub path: str, pub line: i64, pub text: str }
+
+priv fn lint_command(php: str) -> std.sys.Command {
+    let c = std.sys.command(php)
+    for a in ["-l", "-d", "display_errors=1", "-d", "log_errors=0", "-d", "error_prepend_string="] { std.sys.arg(mut c, a) }
+    c
+}
+
+/// Reads what PHP says about several files; gives the files it says nothing about.
+priv fn read_lint(said: str, files: Vec<str>, mut faults: Vec<Fault>) -> Vec<str> {
+    let left: Vec<str> = []
+    let lines = said.split("\n")
+    let at: u64 = 0
+    for path in files {
+        // PHP goes through the files in order, and ends each with a line that names it.
+        let to = at
+        while to < lines.len() && lines[to] != "No syntax errors detected in $path" && lines[to] != "Errors parsing $path" { to += 1 }
+        if to == lines.len() { left.push(path.clone()); continue }
+        if fault_in(lines, at, to) is .Some((line, text)) { faults.push(Fault { path: path.clone(), line, text }) }
+        at = to + 1
+    }
+    left
+}
+
+/// The first `error: … in … on line …` of some lines.
+priv fn fault_in(lines: Vec<str>, from: u64, to: u64) -> Option<(i64, str)> {
+    for n in from..to {
+        let start = last_of(lines[n], "error:") ?? continue
+        let rest = text_of(bytes_of(lines[n])[start + 6..lines[n].len()])
+        let on = last_of(rest, " on line ") ?? continue
+        let before = text_of(bytes_of(rest)[0..on])
+        let place = last_of(before, " in ") ?? continue
+        return .Some((number(text_of(bytes_of(rest)[on + 9..rest.len()])), text_of(trim_both(bytes_of(before)[0..place]))))
+    }
+    .None
+}
+
+/// The faults of all files; `.None` when PHP can't be run here.
+pub fn lint_files(php: str, files: Vec<str>, width: u64) -> Option<Vec<Fault>> needs { std.sys.Process } {
+    let faults: Vec<Fault> = []
+    if files.len() == 0 { return .Some(faults) }
+    let size = std.num.min(std.num.max((files.len() + width - 1) / width, 20), 500)
+    let left: Vec<str> = []
+    try {
+        let parts: Vec<Vec<str>> = []
+        for n in 0..files.len() {
+            if n % size == 0 { parts.push([]) }
+            parts[n / size].push(files[n].clone())
+        }
+        for (part, out) in run_lints(php, parts, width)? { for x in read_lint(out, part.clone(), mut faults) { left.push(x.clone()) } }
+        // A PHP before 8.3 reads one file at a time.
+        if left.len() > 0 && files.len() > 1 {
+            let single: Vec<Vec<str>> = []
+            for x in left { single.push([x.clone()]) }
+            for (part, out) in run_lints(php, single, width)? { let _unread = read_lint(out, part.clone(), mut faults) }
+        }
+        .Some(faults)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn run_lints(php: str, parts: Vec<Vec<str>>, width: u64) -> Vec<(Vec<str>, str)> needs { std.sys.Process } fails { std.sys.IoError } {
+    let commands: Vec<std.sys.Command> = []
+    for part in parts {
+        let c = lint_command(php)
+        for path in part { std.sys.arg(mut c, path) }
+        commands.push(c)
+    }
+    let out: Vec<(Vec<str>, str)> = []
+    let said = std.sys.run_batch(commands, width)?
+    for n in 0..parts.len() { out.push((parts[n].clone(), said[n].stdout.clone())) }
+    out
+}
+
+/// The same for code that has no file of its own.
+pub fn lint_text(php: str, name: str, src: [u8]) -> Option<Vec<Fault>> needs { std.sys.Process } {
+    try {
+        let child = std.sys.spawn_stdin(lint_command(php))?
+        let sent = try { child.write_all(src)?; true } catch { std.sys.IoError { .. } => false }
+        let said = child.close()?.stdout
+        if !sent { return .None }
+        let faults: Vec<Fault> = []
+        let lines = said.split("\n")
+        if fault_in(lines, 0, lines.len()) is .Some((line, text)) { faults.push(Fault { path: name.clone(), line, text }) }
+        .Some(faults)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+pub fn php_syntax(f: File, mut r: Report) -> i64 {
+    if r.fault is .Some(x) {
+        r.findings.push(Finding { line: x.line.to_i32(), column: 1, sniff: r.sniff, level: .Error, fixable: false, full: false, severity: 5, code: "PHPSyntax", text: "PHP syntax error: ${x.text}" })
+    }
+    f.n
+}

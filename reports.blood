@@ -1,0 +1,396 @@
+/// The reports, laid out as PHP_CodeSniffer lays them out.
+namespace whiff
+
+/// Everything a run found, added up.
+pub struct Totals { pub files: u64 = 0, pub errors: i64 = 0, pub warnings: i64 = 0, pub fixable: i64 = 0 }
+
+pub fn add_up(results: [Result]) -> Totals {
+    let t = Totals { files: results.len }
+    for r in results {
+        t.errors += r.errors
+        t.warnings += r.warnings
+        t.fixable += r.fixable
+    }
+    t
+}
+
+/// The report called `kind`; `.None` when there is none of that name. Colors are always in it.
+pub fn make_report(kind: str, results: [Result], o: Options, time: str) -> Option<std.bytes.Bytes> {
+    let out = std.bytes.Bytes.new()
+    let t = add_up(results)
+    match kind {
+        "full" => {
+            for r in results { full(r, o, mut out) }
+            if t.errors + t.warnings > 0 { out.push_str(time) }
+        },
+        "summary" => if t.errors + t.warnings > 0 { summary(results, t, o, mut out); out.push_str(time) },
+        "source" => if t.errors + t.warnings > 0 { sources(results, t, o, mut out); out.push_str(time) },
+        "json" => json(results, t, mut out),
+        "checkstyle" => checkstyle(results, mut out),
+        "junit" => junit(results, t, mut out),
+        "csv" => csv(results, mut out),
+        "emacs" => emacs(results, o, mut out),
+        "code" | "diff" | "gitblame" | "hgblame" | "info" | "notifysend" | "svnblame" | _ => return .None,
+    }
+    .Some(out)
+}
+
+/// `b` without its color codes.
+pub fn plain_text(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] == 0x1B && peek(b, i + 1) == '[' {
+            let e = i + 2
+            while e < b.len && ((b[e] >= '0' && b[e] <= '9') || b[e] == ';') { e += 1 }
+            if peek(b, e) == 'm' { i = e + 1; continue }
+        }
+        out.push_byte(b[i])
+        i += 1
+    }
+    out
+}
+
+const HEX: str = "0123456789abcdef"
+const BOLD: str = "\u{1B}[1m"
+const RED: str = "\u{1B}[31m"
+const YELLOW: str = "\u{1B}[33m"
+const RESET: str = "\u{1B}[0m"
+
+priv fn times(s: str, n: i64) -> str {
+    let out = ""
+    for _i in 0..std.num.max(n, 0) { out.push(s) }
+    out
+}
+
+priv fn len_of(s: str) -> i64 { s.len().to_i64() }
+
+/// `S` unless `n` is one.
+priv fn plural(n: i64) -> str { if n == 1 { "" } else { "S" } }
+
+/// Breaks a text into lines of at most `width` bytes at its spaces; a longer word stays whole.
+priv fn wrap(s: str, width: i64) -> Vec<str> {
+    let lines: Vec<str> = []
+    for part in s.split("\n") {
+        let line = ""
+        let first = true
+        for word in part.split(" ") {
+            if first { line = word.clone(); first = false; continue }
+            if len_of(line) + 1 + len_of(word) > width {
+                lines.push(line)
+                line = word.clone()
+            } else { line.push(" "); line.push(word) }
+        }
+        lines.push(line)
+    }
+    lines
+}
+
+/// How many different lines have a message.
+priv fn lines_hit(r: Result) -> i64 {
+    let n: i64 = 0
+    let last: i32 = -1
+    for m in r.messages { if m.line != last { n += 1; last = m.line } }
+    n
+}
+
+priv fn full(r: Result, o: Options, mut out: std.bytes.Bytes) {
+    if r.messages.len() == 0 { return }
+    let type_width = if r.warnings > 0 { 7 } else { 5 }
+    let number_width = len_of("${r.messages[r.messages.len() - 1].line}")
+    let pad = "${times(" ", number_width + 1)} | ${times(" ", type_width)} | ${if r.fixable > 0 { "    " } else { "" }}"
+    let longest: i64 = 0
+    for m in r.messages {
+        let extra = if o.sources { len_of(m.source) + 3 } else { 0 }
+        let lines = m.text.split("\n")
+        let n: i64 = 0
+        for i in 0..lines.len() { n = std.num.max(n, len_of(lines[i]) + if i + 1 == lines.len() { extra } else { 0 }) }
+        longest = std.num.max(longest, n + 1)
+    }
+    let width = std.num.max(std.num.min(o.width, std.num.max(len_of(r.path) + 6, longest + len_of(pad))), 70)
+    let name = if len_of(r.path) <= width - 6 { r.path.clone() } else {
+        let b = bytes_of(r.path)
+        "...${text_of(b[(b.len - (width - 6).to_u64())..b.len])}"
+    }
+    let rule = times("-", width)
+    out.push_str("\n${BOLD}FILE: $name$RESET\n$rule\n${BOLD}FOUND ${r.errors} ERROR${plural(r.errors)}")
+    if r.warnings > 0 { out.push_str(" AND ${r.warnings} WARNING${plural(r.warnings)}") }
+    out.push_str(" AFFECTING ${lines_hit(r)} LINE${plural(lines_hit(r))}$RESET\n$rule\n")
+    let space = width - len_of(pad) - 1
+    for m in r.messages {
+        out.push_str(" ${times(" ", number_width - len_of("${m.line}"))}${m.line} | ")
+        if m.level == Level.Error { out.push_str("${RED}ERROR$RESET${if r.warnings > 0 { "  " } else { "" }}") }
+        else { out.push_str("${YELLOW}WARNING$RESET") }
+        out.push_str(" | ")
+        if r.fixable > 0 { out.push_str(if m.fixable { "[x] " } else { "[ ] " }) }
+        let lines = wrap(m.text, space)
+        for i in 0..lines.len() {
+            if i > 0 { out.push_str("\n$pad") }
+            if o.sources { out.push_str("$BOLD${lines[i]}$RESET") } else { out.push_str(lines[i]) }
+        }
+        if o.sources {
+            let last = lines[lines.len() - 1]
+            out.push_str(if len_of(last) + 3 + len_of(m.source) > space { "\n$pad(${m.source})" } else { " (${m.source})" })
+        }
+        out.push_str("\n")
+    }
+    out.push_str("$rule\n")
+    if r.fixable > 0 { out.push_str("${BOLD}PHPCBF CAN FIX THE ${r.fixable} MARKED SNIFF VIOLATIONS AUTOMATICALLY$RESET\n$rule\n") }
+    out.push_str("\n")
+}
+
+/// Folders after the files beside them, and names without regard to case.
+priv fn path_order(a: str, b: str) -> std.Ordering {
+    let x = a.split("/")
+    let y = b.split("/")
+    let i: u64 = 0
+    while i + 1 < x.len() && i + 1 < y.len() && x[i] == y[i] { i += 1 }
+    let deep = x.len() > i + 1
+    let other = y.len() > i + 1
+    if deep && !other { return std.Ordering.Greater }
+    if other && !deep { return std.Ordering.Less }
+    x[i].lower().cmp(y[i].lower())
+}
+
+priv fn summary(results: [Result], t: Totals, o: Options, mut out: std.bytes.Bytes) {
+    let rows: Vec<(str, i64, i64)> = []
+    let longest: i64 = 0
+    for r in results {
+        if r.errors + r.warnings == 0 { continue }
+        rows.push((r.path.clone(), r.errors, r.warnings))
+        longest = std.num.max(longest, len_of(r.path))
+    }
+    rows.sort_by { a, b => path_order(a.0, b.0) }
+    let width = std.num.max(std.num.min(o.width, longest + 21), 70)
+    let rule = times("-", width)
+    out.push_str("\n${BOLD}PHP CODE SNIFFER REPORT SUMMARY$RESET\n$rule\n${BOLD}FILE${times(" ", width - 20)}ERRORS  WARNINGS$RESET\n$rule\n")
+    for (path, errors, warnings) in rows[..] {
+        let left = width - 18 - len_of(path)
+        let b = bytes_of(path)
+        let name = if left < 0 { "...${text_of(b[(3 - left).to_u64()..b.len])}" } else { path.clone() }
+        out.push_str("$name${times(" ", left)}  $RED$errors$RESET${times(" ", 8 - len_of("$errors"))}$YELLOW$warnings$RESET\n")
+    }
+    out.push_str("$rule\n${BOLD}A TOTAL OF ${t.errors} ERROR${plural(t.errors)} AND ${t.warnings} WARNING${plural(t.warnings)} WERE FOUND IN ${rows.len()} FILE${plural(rows.len().to_i64())}$RESET")
+    if t.fixable > 0 { out.push_str("\n$rule\n${BOLD}PHPCBF CAN FIX ${t.fixable} OF THESE SNIFF VIOLATIONS AUTOMATICALLY$RESET") }
+    out.push_str("\n$rule\n\n")
+}
+
+/// `MethodDeclaration` as `Method declaration`.
+priv fn friendly(name: str) -> str {
+    let b = bytes_of(name)
+    let out = std.bytes.Bytes.new()
+    let was_upper = false
+    let was_digit = false
+    for i in 0..b.len {
+        let c = b[i]
+        if c >= '0' && c <= '9' {
+            if !was_digit { out.push_byte(' ') }
+            was_digit = true
+            was_upper = false
+        } else {
+            was_digit = false
+            if c >= 'A' && c <= 'Z' {
+                if !was_upper {
+                    out.push_byte(' ')
+                    if i + 1 < b.len && !(b[i + 1] >= 'A' && b[i + 1] <= 'Z') { c = lower(c) }
+                }
+                was_upper = true
+            } else { was_upper = false }
+        }
+        out.push_byte(c)
+    }
+    capital(text_of(trim_both(out.view_of())))
+}
+
+priv struct Source { code: str, count: i64, fixable: bool }
+
+priv fn cut(s: str, n: i64) -> str { if len_of(s) > n { text_of(bytes_of(s)[0..n.to_u64()]) } else { s.clone() } }
+
+/// The order of names with numbers in them as people count: PSR2 comes before PSR12.
+pub fn natural_order(a: str, b: str) -> std.Ordering {
+    let x = bytes_of(a)
+    let y = bytes_of(b)
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < x.len && j < y.len {
+        if is_digit(x[i]) && is_digit(y[j]) {
+            let n: u64 = 0
+            let m: u64 = 0
+            while i < x.len && is_digit(x[i]) { n = n * 10 + (x[i] - 48).to_u64(); i += 1 }
+            while j < y.len && is_digit(y[j]) { m = m * 10 + (y[j] - 48).to_u64(); j += 1 }
+            if n != m { return n.cmp(m) }
+        } else {
+            if x[i] != y[j] { return x[i].cmp(y[j]) }
+            i += 1
+            j += 1
+        }
+    }
+    (x.len - i).cmp(y.len - j)
+}
+
+test "PSR2 comes before PSR12" {
+    assert natural_order("PSR2.A", "PSR12.A") == std.Ordering.Less
+    assert natural_order("PSR12.B", "PSR12.A") == std.Ordering.Greater
+    assert natural_order("A.B", "A.B.C") == std.Ordering.Less
+}
+
+priv fn sources(results: [Result], t: Totals, o: Options, mut out: std.bytes.Bytes) {
+    let list: Vec<Source> = []
+    let index = Map.new<str, u64>()
+    for r in results {
+        for m in r.messages {
+            if index.get_cloned(m.source) is .Some(i) { list[i].count += 1 } else {
+                index.insert(m.source.clone(), list.len())
+                list.push(Source { code: m.source.clone(), count: 1, fixable: m.fixable })
+            }
+        }
+    }
+    let longest: i64 = 0
+    for s in list { longest = std.num.max(longest, if o.sources { len_of(s.code) } else { len_of(sniff_name(s.code)) }) }
+    list.sort_by { a, b =>
+        let first = b.count.cmp(a.count)
+        if first != std.Ordering.Equal { first } else { natural_order(a.code, b.code) }
+    }
+    let width = std.num.max(std.num.min(o.width, longest + if o.sources { 11 } else { 41 }), 70)
+    let mark = if t.fixable > 0 { 4 } else { 0 }
+    let rule = times("-", width)
+    out.push_str("\n${BOLD}PHP CODE SNIFFER VIOLATION SOURCE SUMMARY$RESET\n$rule\n$BOLD${times(" ", mark)}")
+    if o.sources { out.push_str("SOURCE${times(" ", width - 11 - mark)}COUNT\n") }
+    else { out.push_str("STANDARD  CATEGORY            SNIFF${times(" ", width - 40 - mark)}COUNT\n") }
+    out.push_str("$RESET$rule\n")
+    let marked: i64 = 0
+    for s in list {
+        if mark > 0 { out.push_str(if s.fixable { "[x] " } else { "[ ] " }) }
+        if s.fixable { marked += 1 }
+        if o.sources {
+            let code = cut(s.code, width - 7 - mark)
+            out.push_str("$code${times(" ", width - 5 - mark - len_of(code))}")
+        } else {
+            let parts = s.code.split(".")
+            let standard = cut(parts[0], 8)
+            let category = cut(if parts[0] == "Internal" { "" } else { friendly(parts[1]) }, 18)
+            let sniff = cut(sniff_name(s.code), width - 37 - mark)
+            out.push_str("$standard${times(" ", 10 - len_of(standard))}$category${times(" ", 20 - len_of(category))}$sniff${times(" ", width - 35 - mark - len_of(sniff))}")
+        }
+        out.push_str("${s.count}\n")
+    }
+    let all = t.errors + t.warnings
+    out.push_str("$rule\n${BOLD}A TOTAL OF $all SNIFF VIOLATION${if all > 1 { "S" } else { "" }} WERE FOUND IN ${list.len()} SOURCE${plural(list.len().to_i64())}$RESET")
+    if t.fixable > 0 { out.push_str("\n$rule\n${BOLD}PHPCBF CAN FIX THE $marked MARKED SOURCES AUTOMATICALLY (${t.fixable} VIOLATIONS IN TOTAL)$RESET") }
+    out.push_str("\n$rule\n\n")
+}
+
+priv fn sniff_name(code: str) -> str {
+    let parts = code.split(".")
+    let at: u64 = if parts[0] == "Internal" { 1 } else { 2 }
+    if parts.len() <= at { return code.clone() }
+    let name = friendly(parts[at])
+    if parts.len() > 3 {
+        let last = friendly(parts[3])
+        let b = bytes_of(last)
+        name.push(" ${text_of([lower(b[0])])}${text_of(b[1..b.len])}")
+    }
+    name
+}
+
+/// `s` as PHP writes it in JSON: only ASCII, with `/` escaped.
+priv fn push_json(s: str, mut out: std.bytes.Bytes) {
+    for c in s.chars() {
+        let n: u32 = c
+        if n == 0x22 { out.push_str("\\\"") }
+        else if n == 0x5C { out.push_str("\\\\") }
+        else if n == 0x2F { out.push_str("\\/") }
+        else if n == 0x08 { out.push_str("\\b") }
+        else if n == 0x0C { out.push_str("\\f") }
+        else if n == 0x0A { out.push_str("\\n") }
+        else if n == 0x0D { out.push_str("\\r") }
+        else if n == 0x09 { out.push_str("\\t") }
+        else if n >= 0x20 && n < 0x7F { out.push_byte(n.to_u8()) }
+        else {
+            let units: Vec<u32> = if n > 0xFFFF { [0xD800 + ((n - 0x10000) >> 10), 0xDC00 + ((n - 0x10000) & 0x3FF)] } else { [n] }
+            for u in units {
+                out.push_str("\\u")
+                for shift in [12u32, 8u32, 4u32, 0u32] { out.push_byte(HEX.byte(((u >> shift) & 15).to_u64())) }
+            }
+        }
+    }
+}
+
+priv fn json(results: [Result], t: Totals, mut out: std.bytes.Bytes) {
+    out.push_str("{\"totals\":{\"errors\":${t.errors},\"warnings\":${t.warnings},\"fixable\":${t.fixable}},\"files\":{")
+    for i in 0..results.len {
+        let r = results[i]
+        if i > 0 { out.push_byte(',') }
+        out.push_str("\"${r.path.replace("\\", "\\\\").replace("\"", "\\\"").replace("/", "\\/")}\":{\"errors\":${r.errors},\"warnings\":${r.warnings},\"messages\":[")
+        for n in 0..r.messages.len() {
+            let m = r.messages[n]
+            if n > 0 { out.push_byte(',') }
+            out.push_str("{\"message\":\"")
+            push_json(m.text.replace("\n", r"\n").replace("\r", r"\r").replace("\t", r"\t"), mut out)
+            let level = if m.level == Level.Error { "ERROR" } else { "WARNING" }
+            out.push_str("\",\"source\":\"${m.source}\",\"severity\":${m.severity},\"fixable\":${m.fixable},\"type\":\"$level\",\"line\":${m.line},\"column\":${m.column}}")
+        }
+        out.push_str("]}")
+    }
+    out.push_str("}}\n")
+}
+
+/// `s` inside an XML attribute.
+priv fn xml(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("\n", "&#10;").replace("\r", "&#13;").replace("\t", "&#9;")
+}
+
+priv fn level_word(l: Level) -> str { if l == Level.Error { "error" } else { "warning" } }
+
+/// The version of PHP_CodeSniffer whose rules these are.
+pub const ORIGINAL: str = "3.13.6"
+
+priv fn checkstyle(results: [Result], mut out: std.bytes.Bytes) {
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<checkstyle version=\"$ORIGINAL\">\n")
+    for r in results {
+        if r.messages.len() == 0 { continue }
+        out.push_str("<file name=\"${xml(r.path)}\">\n")
+        for m in r.messages {
+            out.push_str(" <error line=\"${m.line}\" column=\"${m.column}\" severity=\"${level_word(m.level)}\" message=\"${xml(m.text)}\" source=\"${m.source}\"/>\n")
+        }
+        out.push_str("</file>\n")
+    }
+    out.push_str("</checkstyle>\n")
+}
+
+priv fn junit(results: [Result], t: Totals, mut out: std.bytes.Bytes) {
+    let failures = t.errors + t.warnings
+    let tests: i64 = 0
+    for r in results { tests += std.num.max(r.messages.len().to_i64(), 1) }
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"PHP_CodeSniffer $ORIGINAL\" errors=\"0\" tests=\"$tests\" failures=\"$failures\">\n")
+    for r in results {
+        let name = xml(r.path)
+        let n = r.messages.len()
+        out.push_str("<testsuite name=\"$name\" errors=\"0\" tests=\"${if n == 0 { 1 } else { n }}\" failures=\"$n\">\n")
+        if n == 0 { out.push_str(" <testcase name=\"$name\"/>\n") }
+        for m in r.messages {
+            out.push_str(" <testcase name=\"${m.source} at $name (${m.line}:${m.column})\">\n  <failure type=\"${level_word(m.level)}\" message=\"${xml(m.text)}\"/>\n </testcase>\n")
+        }
+        out.push_str("</testsuite>\n")
+    }
+    out.push_str("</testsuites>\n")
+}
+
+priv fn csv(results: [Result], mut out: std.bytes.Bytes) {
+    out.push_str("File,Line,Column,Type,Message,Source,Severity,Fixable\n")
+    for r in results {
+        for m in r.messages {
+            let q = "\\\""
+            out.push_str("\"${r.path.replace("\"", q)}\",${m.line},${m.column},${level_word(m.level)},\"${m.text.replace("\"", q)}\",${m.source},${m.severity},${if m.fixable { "1" } else { "0" }}\n")
+        }
+    }
+}
+
+priv fn emacs(results: [Result], o: Options, mut out: std.bytes.Bytes) {
+    for r in results {
+        for m in r.messages {
+            let code = if o.sources { " (${m.source})" } else { "" }
+            out.push_str("${r.path}:${m.line}:${m.column}: ${level_word(m.level)} - ${m.text}$code\n")
+        }
+    }
+}

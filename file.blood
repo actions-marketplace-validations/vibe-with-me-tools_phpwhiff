@@ -1,0 +1,429 @@
+/// A tokenized source file: every token with its place, its partners and the scopes around it.
+///
+/// Token numbers are `i64`, and -1 stands for "none", so rules can step past either end of the
+/// file and look at what they find.
+namespace whiff
+
+pub struct Token {
+    /// The text, as a span of `File.text`. Tabs in it are already spaces.
+    pub start: u32
+    pub end: u32
+    /// The text as the source has it.
+    pub from: u32
+    pub to: u32
+    pub line: i32 = 0
+    pub column: i32 = 0
+    pub length: i32 = 0
+    pub level: i32 = 0
+    pub scope_condition: i32 = -1
+    pub scope_opener: i32 = -1
+    pub scope_closer: i32 = -1
+    pub paren_owner: i32 = -1
+    pub paren_opener: i32 = -1
+    pub paren_closer: i32 = -1
+    pub bracket_opener: i32 = -1
+    pub bracket_closer: i32 = -1
+    pub attribute_opener: i32 = -1
+    pub attribute_closer: i32 = -1
+    /// The innermost parentheses around the token, in `File.nests`.
+    pub nest: i32 = -1
+    /// The innermost scope around the token, in `File.conds`.
+    pub cond: i32 = -1
+}
+
+/// One step of a chain that leads outward: a token number and the next step out.
+@derive(Copy)
+pub struct Link { pub token: i32, pub up: i32, pub odd: bool }
+
+/// The rules that a stretch of code switches off with a comment.
+pub struct Ignore {
+    pub all: bool = false
+    pub codes: Vec<str> = []
+    /// Codes that stay on although `all` or `codes` covers them.
+    pub except: Vec<str> = []
+}
+
+/// A `phpcs:set` comment.
+pub struct Setting { pub token: i64, pub sniff: str, pub property: str, pub value: str }
+
+pub struct File {
+    pub path: str = ""
+    /// The source, then the texts whose tabs became spaces.
+    pub data: Vec<u8> = []
+    pub source_len: u64 = 0
+    pub eol: Eol = .Lf
+    pub tab_width: i64 = 0
+    pub n: i64 = 0
+    pub kinds: Vec<u8> = []
+    pub tokens: Vec<Token> = []
+    /// Chains of open parentheses.
+    pub nests: Vec<Link> = []
+    /// Chains of scopes.
+    pub conds: Vec<Link> = []
+    /// For each line, which of `ignores` holds there; 0 for none. Empty without any comments.
+    pub ignored: Vec<u32> = []
+    pub ignores: Vec<Ignore> = []
+    pub settings: Vec<Setting> = []
+    /// The kinds that occur in the file.
+    pub present: [u64; 4] = [0, 0, 0, 0]
+}
+
+pub fn File.holds_kind(f: File, kind: u8) -> bool { has(f.present, kind) }
+
+/// The kind of no token at all.
+pub const NOTHING: u8 = 255
+
+@inline
+pub fn File.has_token(f: File, i: i64) -> bool { i >= 0 && i < f.n }
+
+/// The slot of token `i`. A rule that finds nothing and looks at the token there sees the
+/// first token of the file, as it does in PHP.
+@inline
+priv fn File.slot(f: File, i: i64) -> i64 { if i == -1 { 0 } else { i } }
+
+/// The kind of token `i`, or `NOTHING` outside the file.
+@inline
+pub fn File.k(f: File, i: i64) -> u8 {
+    let x = f.slot(i)
+    if f.has_token(x) { f.kinds[x.to_u64()] } else { NOTHING }
+}
+
+@inline
+pub fn File.is_in(f: File, i: i64, set: [u64; 4]) -> bool { has(set, f.k(i)) }
+
+/// Whether token `i` is white space or a comment.
+@inline
+pub fn File.blank(f: File, i: i64) -> bool { has(S_EMPTY_TOKENS, f.k(i)) }
+
+@inline
+pub fn File.line(f: File, i: i64) -> i64 {
+    let x = f.slot(i)
+    if f.has_token(x) { f.tokens[x.to_u64()].line.to_i64() } else { 0 }
+}
+@inline
+pub fn File.column(f: File, i: i64) -> i64 {
+    let x = f.slot(i)
+    if f.has_token(x) { f.tokens[x.to_u64()].column.to_i64() } else { 0 }
+}
+@inline
+pub fn File.length(f: File, i: i64) -> i64 {
+    let x = f.slot(i)
+    if f.has_token(x) { f.tokens[x.to_u64()].length.to_i64() } else { 0 }
+}
+@inline
+pub fn File.level(f: File, i: i64) -> i64 {
+    let x = f.slot(i)
+    if f.has_token(x) { f.tokens[x.to_u64()].level.to_i64() } else { 0 }
+}
+@inline
+pub fn File.scope_condition(f: File, i: i64) -> i64 { if f.has_token(i) { f.tokens[i.to_u64()].scope_condition.to_i64() } else { -1 } }
+@inline
+pub fn File.scope_opener(f: File, i: i64) -> i64 { if f.has_token(i) { f.tokens[i.to_u64()].scope_opener.to_i64() } else { -1 } }
+@inline
+pub fn File.scope_closer(f: File, i: i64) -> i64 { if f.has_token(i) { f.tokens[i.to_u64()].scope_closer.to_i64() } else { -1 } }
+@inline
+pub fn File.paren_owner(f: File, i: i64) -> i64 { if f.has_token(i) { f.tokens[i.to_u64()].paren_owner.to_i64() } else { -1 } }
+@inline
+pub fn File.paren_opener(f: File, i: i64) -> i64 { if f.has_token(i) { f.tokens[i.to_u64()].paren_opener.to_i64() } else { -1 } }
+@inline
+pub fn File.paren_closer(f: File, i: i64) -> i64 { if f.has_token(i) { f.tokens[i.to_u64()].paren_closer.to_i64() } else { -1 } }
+@inline
+pub fn File.bracket_opener(f: File, i: i64) -> i64 { if f.has_token(i) { f.tokens[i.to_u64()].bracket_opener.to_i64() } else { -1 } }
+@inline
+pub fn File.bracket_closer(f: File, i: i64) -> i64 { if f.has_token(i) { f.tokens[i.to_u64()].bracket_closer.to_i64() } else { -1 } }
+@inline
+pub fn File.attribute_opener(f: File, i: i64) -> i64 { if f.has_token(i) { f.tokens[i.to_u64()].attribute_opener.to_i64() } else { -1 } }
+@inline
+pub fn File.attribute_closer(f: File, i: i64) -> i64 { if f.has_token(i) { f.tokens[i.to_u64()].attribute_closer.to_i64() } else { -1 } }
+
+/// The text of token `i`, tabs already spaces; empty outside the file.
+@inline
+pub fn File.text(f: File, i: i64) -> [u8] {
+    let x = f.slot(i)
+    if !f.has_token(x) { return f.data[0..0] }
+    let t = f.tokens[x.to_u64()]
+    f.data[t.start.to_u64()..t.end.to_u64()]
+}
+
+/// The text of token `i` with the tabs that the source has.
+@inline
+pub fn File.source(f: File, i: i64) -> [u8] {
+    let x = f.slot(i)
+    if !f.has_token(x) { return f.data[0..0] }
+    let t = f.tokens[x.to_u64()]
+    f.data[t.from.to_u64()..t.to.to_u64()]
+}
+
+/// Whether the text of token `i` is exactly `s`.
+pub fn File.is(f: File, i: i64, s: str) -> bool { same(f.text(i), s) }
+
+/// Whether the text of token `i` is `s` in any letter case. `s` is lower case.
+pub fn File.is_ci(f: File, i: i64, s: str) -> bool {
+    let t = f.text(i)
+    t.len == s.len() && reads(t, 0, s)
+}
+
+pub fn same(a: [u8], s: str) -> bool {
+    let b: [u8] = s
+    a == b
+}
+
+/// The text of token `i` as an owned string, for a message.
+pub fn File.string(f: File, i: i64) -> str { text_of(f.text(i)) }
+
+/// Bytes as a string; a file that isn't UTF-8 gets replacement characters.
+/// The bytes of `s`.
+@inline
+pub fn bytes_of(s: str) -> [u8] { s }
+
+/// New bytes that start with `s`.
+pub fn bytes_with(s: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    out
+}
+
+pub fn text_of(b: [u8]) -> str {
+    std.text.from_utf8_slice(b) ?? lossy(b)
+}
+
+priv fn lossy(b: [u8]) -> str {
+    let out = ""
+    for c in b {
+        if c < 128 { out.push_byte(c) } else { out.push("\u{FFFD}") }
+    }
+    out
+}
+
+/// The texts of `count` tokens from `i` on.
+pub fn File.join(f: File, i: i64, count: i64) -> str {
+    let out = std.bytes.Bytes.new()
+    let end = std.num.min(i + count, f.n)
+    let x = i
+    while x < end {
+        out.push_bytes(f.text(x))
+        x += 1
+    }
+    text_of(out.view_of())
+}
+
+/// The first token from `i` on, before `end`, whose kind is in `set`; -1 for none.
+pub fn File.next_in(f: File, set: [u64; 4], i: i64, end: i64) -> i64 {
+    let stop = if end < f.n { end } else { f.n }
+    let x = if i > 0 { i } else { 0 }
+    let ks = f.kinds.view_of()
+    while x < stop {
+        if has(set, ks[x.to_u64()]) { return x }
+        x += 1
+    }
+    -1
+}
+
+pub fn File.next_not(f: File, set: [u64; 4], i: i64, end: i64) -> i64 {
+    f.next_in([set[0] ^ std.u64.MAX, set[1] ^ std.u64.MAX, set[2] ^ std.u64.MAX, set[3] ^ std.u64.MAX], i, end)
+}
+
+/// The first token from `i` back, down to `end`, whose kind is in `set`; -1 for none.
+pub fn File.prev_in(f: File, set: [u64; 4], i: i64, end: i64) -> i64 {
+    let stop = if end > 0 { end } else { 0 }
+    let x = if i < f.n { i } else { f.n - 1 }
+    let ks = f.kinds.view_of()
+    while x >= stop {
+        if has(set, ks[x.to_u64()]) { return x }
+        x -= 1
+    }
+    -1
+}
+
+pub fn File.prev_not(f: File, set: [u64; 4], i: i64, end: i64) -> i64 {
+    f.prev_in([set[0] ^ std.u64.MAX, set[1] ^ std.u64.MAX, set[2] ^ std.u64.MAX, set[3] ^ std.u64.MAX], i, end)
+}
+
+/// The first token of one kind from `i` on, before `end`; -1 for none.
+pub fn File.next_kind(f: File, kind: u8, i: i64, end: i64) -> i64 {
+    let stop = if end < f.n { end } else { f.n }
+    let x = if i > 0 { i } else { 0 }
+    let ks = f.kinds.view_of()
+    while x < stop {
+        if ks[x.to_u64()] == kind { return x }
+        x += 1
+    }
+    -1
+}
+
+pub fn File.prev_kind(f: File, kind: u8, i: i64, end: i64) -> i64 {
+    let stop = if end > 0 { end } else { 0 }
+    let x = if i < f.n { i } else { f.n - 1 }
+    let ks = f.kinds.view_of()
+    while x >= stop {
+        if ks[x.to_u64()] == kind { return x }
+        x -= 1
+    }
+    -1
+}
+
+/// The first token of code from `i` on; -1 for none.
+pub fn File.code_from(f: File, i: i64) -> i64 { f.next_not(S_EMPTY_TOKENS, i, f.n) }
+
+/// The first token of code from `i` back; -1 for none.
+pub fn File.code_before(f: File, i: i64) -> i64 { f.prev_not(S_EMPTY_TOKENS, i, 0) }
+
+/// The last token of the doc comment that starts at `i`.
+pub fn File.comment_end(f: File, i: i64) -> i64 {
+    let x = f.next_kind(T_DOC_COMMENT_CLOSE_TAG, i, f.n)
+    if x < 0 { f.n - 1 } else { x }
+}
+
+/// The leftmost token on the line of `i`, up to `i`, whose kind is in `set`, or isn't when
+/// `other` is on; -1 for none.
+pub fn File.first_on_line(f: File, set: [u64; 4], i: i64, other: bool) -> i64 {
+    let x = f.slot(i)
+    let line = f.line(x)
+    let found: i64 = -1
+    while x >= 0 && f.line(x) == line && x < f.n {
+        if has(set, f.k(x)) != other { found = x }
+        x -= 1
+    }
+    found
+}
+
+/// Whether the text of token `i` is only white space.
+pub fn File.is_blank(f: File, i: i64) -> bool { trim_start(f.text(i)).len == 0 }
+
+/// How many bytes of white space the text of token `i` starts with.
+pub fn File.indent(f: File, i: i64) -> i64 { (f.text(i).len - trim_start(f.text(i)).len).to_i64() }
+
+/// Whether `c` is what PHP's `trim` takes off.
+@inline
+pub fn is_trimmed(c: u8) -> bool { is_space(c) || c == 0 || c == 0x0B }
+
+pub fn trim_start(b: [u8]) -> [u8] {
+    let i: u64 = 0
+    while i < b.len && is_trimmed(b[i]) { i += 1 }
+    b[i..b.len]
+}
+
+pub fn trim_both(b: [u8]) -> [u8] {
+    let t = trim_start(b)
+    let e = t.len
+    while e > 0 && is_trimmed(t[e - 1]) { e -= 1 }
+    t[0..e]
+}
+
+/// Whether `b` holds any upper-case letter A to Z.
+pub fn has_upper(b: [u8]) -> bool {
+    for c in b { if c >= 'A' && c <= 'Z' { return true } }
+    false
+}
+
+pub fn has_lower(b: [u8]) -> bool {
+    for c in b { if c >= 'a' && c <= 'z' { return true } }
+    false
+}
+
+pub fn lower_text(b: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    for c in b { out.push_byte(lower(c)) }
+    text_of(out.view_of())
+}
+
+pub fn upper_text(b: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    for c in b { out.push_byte(if c >= 'a' && c <= 'z' { c - 32 } else { c }) }
+    text_of(out.view_of())
+}
+
+/// `s` with its first letter in upper case.
+/// Small and capital letters the way PHP's own functions see them: only A to Z.
+pub fn low_of(s: str) -> str { std.text.ascii_lower_str(s) }
+
+pub fn up_of(s: str) -> str { std.text.ascii_upper_str(s) }
+
+pub fn capital(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        out.push_byte(if i == 0 && c >= 'a' && c <= 'z' { c - 32 } else { c })
+    }
+    text_of(out.view_of())
+}
+
+/// Whether token `i` is inside parentheses.
+@inline
+pub fn File.nested(f: File, i: i64) -> bool { f.has_token(i) && f.tokens[i.to_u64()].nest >= 0 }
+
+/// Whether both tokens are in the same parentheses, or in none.
+pub fn File.same_nest(f: File, a: i64, b: i64) -> bool { f.nest(a) == f.nest(b) }
+
+@inline
+pub fn File.nest(f: File, i: i64) -> i64 { if f.has_token(i) { f.tokens[i.to_u64()].nest.to_i64() } else { -1 } }
+
+/// The opening parenthesis of the innermost pair around token `i`; -1 for none.
+pub fn File.inner_paren(f: File, i: i64) -> i64 {
+    let n = f.nest(i)
+    if n < 0 { -1 } else { f.nests[n.to_u64()].token.to_i64() }
+}
+
+/// The opening parenthesis of the outermost pair around token `i`; -1 for none.
+pub fn File.outer_paren(f: File, i: i64) -> i64 {
+    let n = f.nest(i)
+    let out: i64 = -1
+    while n >= 0 {
+        out = f.nests[n.to_u64()].token.to_i64()
+        n = f.nests[n.to_u64()].up.to_i64()
+    }
+    out
+}
+
+@inline
+pub fn File.cond(f: File, i: i64) -> i64 { if f.has_token(i) { f.tokens[i.to_u64()].cond.to_i64() } else { -1 } }
+
+/// The kind of a scope that a step of a scope chain stands for.
+@inline
+pub fn File.cond_kind(f: File, link: i64) -> u8 {
+    if link < 0 { return NOTHING }
+    let l = f.conds[link.to_u64()]
+    if l.odd { NOTHING } else { f.kinds[l.token.to_u64()] }
+}
+
+@inline
+pub fn File.cond_up(f: File, link: i64) -> i64 { f.conds[link.to_u64()].up.to_i64() }
+
+/// The token that opened the innermost scope around token `i`; -1 for none.
+pub fn File.inner_cond(f: File, i: i64) -> i64 {
+    let c = f.cond(i)
+    if c < 0 { -1 } else { f.conds[c.to_u64()].token.to_i64() }
+}
+
+pub fn File.inner_cond_kind(f: File, i: i64) -> u8 { f.cond_kind(f.cond(i)) }
+
+/// Whether token `i` is inside a scope whose kind is in `set`.
+pub fn File.within(f: File, i: i64, set: [u64; 4]) -> bool {
+    let c = f.cond(i)
+    while c >= 0 {
+        if has(set, f.cond_kind(c)) { return true }
+        c = f.cond_up(c)
+    }
+    false
+}
+
+/// The outermost scope of one kind around token `i`; -1 for none.
+pub fn File.condition(f: File, i: i64, kind: u8) -> i64 {
+    let c = f.cond(i)
+    let out: i64 = -1
+    while c >= 0 {
+        if f.cond_kind(c) == kind { out = f.conds[c.to_u64()].token.to_i64() }
+        c = f.cond_up(c)
+    }
+    out
+}
+
+/// The innermost scope of one kind around token `i`; -1 for none.
+pub fn File.last_condition(f: File, i: i64, kind: u8) -> i64 {
+    let c = f.cond(i)
+    while c >= 0 {
+        if f.cond_kind(c) == kind { return f.conds[c.to_u64()].token.to_i64() }
+        c = f.cond_up(c)
+    }
+    -1
+}

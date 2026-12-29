@@ -1,0 +1,346 @@
+/// The Generic.WhiteSpace.ScopeIndent rule.
+namespace whiff
+
+/// No value yet.
+priv const UNSET: i32 = -1000000
+
+/// `n` as a multiple of `by`, rounded up.
+priv fn round_up(n: i64, by: i64) -> i64 { if n <= 0 { n / by * by } else { (n + by - 1) / by * by } }
+
+priv fn round_down(n: i64, by: i64) -> i64 { if n < 0 { (n - by + 1) / by * by } else { n / by * by } }
+
+/// A scope that is open at the current token.
+@derive(Copy)
+priv struct Open { closer: i64, condition: i64 }
+
+priv struct Indents {
+    /// What the lines after each token are measured from, by token.
+    set: Vec<i32>
+    /// How far each reported line is off, by token.
+    moved: Vec<i32>
+}
+
+priv fn Indents.of(s: Indents, i: i64) -> i64 {
+    let v = s.set[(if i < 0 { 0 } else { i }).to_u64()]
+    if v == UNSET { 0 } else { v.to_i64() }
+}
+
+priv fn Indents.is_set(s: Indents, i: i64) -> bool { i >= 0 && s.set[i.to_u64()] != UNSET }
+
+priv fn Indents.keep(mut s: Indents, i: i64, v: i64) { s.set[(if i < 0 { 0 } else { i }).to_u64()] = v.to_i32() }
+
+/// How far the line of token `i` is off.
+priv fn Indents.off(s: Indents, i: i64) -> i64 { s.moved[(if i < 0 { 0 } else { i }).to_u64()].to_i64() }
+
+/// Whether two tokens are in the same scopes.
+priv fn File.same_conds(f: File, a: i64, b: i64) -> bool {
+    let x = f.cond(a)
+    let y = f.cond(b)
+    while x != y {
+        if x < 0 || y < 0 || f.conds[x.to_u64()].token != f.conds[y.to_u64()].token || f.cond_kind(x) != f.cond_kind(y) { return false }
+        x = f.cond_up(x)
+        y = f.cond_up(y)
+    }
+    true
+}
+
+/// The nearest `=` or `return` before `i` in the same statement.
+priv fn File.assignment_before(f: File, i: i64) -> i64 {
+    let x = i
+    while x >= 0 {
+        let k = f.k(x)
+        if k == T_EQUAL || k == T_RETURN { return x }
+        if f.scope_opener(x) >= 0 && x == f.scope_closer(x) { x = f.scope_opener(x) }
+        else if f.bracket_opener(x) >= 0 && x == f.bracket_closer(x) { x = f.bracket_opener(x) }
+        else if f.paren_opener(x) >= 0 && x == f.paren_closer(x) { x = f.paren_opener(x) }
+        else if k == T_SEMICOLON { return -1 }
+        x -= 1
+    }
+    -1
+}
+
+/// A condition or parenthesis that isn't there counts as 0, as in PHP.
+@inline
+priv fn or_zero(i: i64) -> i64 { if i < 0 { 0 } else { i } }
+
+priv const S_COMMA_ONLY: [u64; 4] = set_of([T_COMMA])
+priv const S_COMMA_ARROW: [u64; 4] = set_of([T_COMMA, T_DOUBLE_ARROW])
+priv const S_NOT_PREFIXED: [u64; 4] = set_of([T_CLOSURE, T_VARIABLE, T_FN])
+
+pub fn scope_indent(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let step = p.scope_indent
+    let always_exact = p.scope_exact
+    let s = Indents { set: Vec.filled<i32>(f.n.to_u64(), UNSET), moved: Vec.filled<i32>(f.n.to_u64(), 0) }
+    let scopes: Vec<Open> = []
+    let loose: Vec<i64> = []
+    let loose_end: i64 = 0
+    let open_tag = i
+    let close_tag: i64 = -1
+    let skip = both(p.scope_ignored, set_of([T_INLINE_HTML]))
+    let first = f.first_on_line(set_of([T_INLINE_HTML]), i, false)
+    let now = if f.is_blank(first) { f.column(i) - 1 } else { f.indent(first) }
+    let found: i64 = 0
+    let x = i
+    while x + 1 < f.n {
+        x += 1
+        if f.k(x) == T_PHPCS_SET {
+            for set in f.settings {
+                if set.token == x && set.sniff == "Generic.WhiteSpace.ScopeIndent" && set.property == "exact" {
+                    always_exact = set.value != "false" && set.value != "" && set.value != "0"
+                }
+            }
+        }
+        let check: i64 = -1
+        let want: i64 = -1
+        let exact = always_exact
+        if f.k(x) == T_OPEN_PARENTHESIS && f.paren_closer(x) >= 0 {
+            loose.push(f.paren_closer(x))
+            loose_end = std.num.max(loose_end, f.paren_closer(x))
+        }
+        if exact && x < loose_end { exact = false }
+        if f.column(x) == 1 {
+            if f.is_blank(x) {
+                if x + 1 < f.n && f.line(x) == f.line(x + 1) {
+                    check = x + 1
+                    found = f.column(x + 1) - 1
+                }
+            } else {
+                check = x
+                found = f.indent(x)
+            }
+        }
+        // A closing parenthesis goes with the line its statement started on.
+        let at = if check >= 0 { check } else { x }
+        if (check >= 0 && f.k(check) == T_CLOSE_PARENTHESIS && f.paren_opener(check) >= 0) || (f.k(x) == T_CLOSE_PARENTHESIS && f.paren_opener(x) >= 0) {
+            let opener = f.paren_opener(at)
+            if f.line(at) != f.line(opener) {
+                let parens = or_zero(f.inner_paren(at))
+                let condition = if f.paren_owner(at) < 0 || parens > 0 { or_zero(f.inner_cond(at)) } else { 0 }
+                if parens > condition {
+                    opener = parens
+                    condition = 0
+                } else if condition > 0 { opener = condition }
+                exact = false
+                if condition > 0 && f.inner_cond(open_tag) == condition {
+                    want = f.column(f.first_on_line(S_SPACE_HTML, open_tag, true)) - 1 + s.off(condition)
+                    now = want
+                } else if condition > 0 && f.scope_opener(condition) >= 0 && s.is_set(f.scope_opener(condition)) {
+                    want = s.of(f.scope_opener(condition)) + s.off(condition)
+                    now = want
+                } else {
+                    let a = f.first_on_line(S_SPACE, opener, true)
+                    want = f.column(a) - 1 + s.off(a)
+                    if a == f.paren_opener(at) && f.line(a - 1) == f.line(a) { a -= 1 }
+                    let prev = f.statement_start(a, S_COMMA_ONLY)
+                    if prev != a {
+                        a = f.first_on_line(S_SPACE_HTML, prev, true)
+                        if a >= 0 {
+                            prev = f.statement_start(a, S_COMMA_ONLY)
+                            a = f.first_on_line(S_SPACE_HTML, prev, true)
+                        } else { a = prev }
+                    }
+                    if f.scope_closer(a) >= 0 && f.scope_closer(a) == a {
+                        let owner = f.scope_condition(a)
+                        if owner >= 0 {
+                            a = f.first_on_line(S_SPACE, owner, true)
+                            now = f.column(a) - 1 + s.off(a)
+                            if f.k(owner) != T_CLOSURE { now = round_up(now, step) }
+                            s.keep(a, now)
+                        }
+                    } else {
+                        now = f.column(a) - 1 + s.off(a)
+                        s.keep(a, now)
+                    }
+                }
+            }
+        }
+        if f.k(x) == T_CLOSE_SHORT_ARRAY || (check >= 0 && f.k(check) == T_CLOSE_SHORT_ARRAY) {
+            let opener = f.bracket_opener(at)
+            if f.line(at) != f.line(opener) {
+                let a = f.first_on_line(S_SPACE, opener, true)
+                exact = false
+                if a == opener { a -= 1 }
+                let prev = f.statement_start(a, S_COMMA_ARROW)
+                if prev != a {
+                    a = f.first_on_line(S_SPACE, prev, true)
+                    prev = f.statement_start(a, S_COMMA_ARROW)
+                    a = f.first_on_line(S_SPACE, prev, true)
+                } else if f.k(a) == T_WHITESPACE { a = f.next_not(S_SPACE, a + 1, f.n) }
+                want = f.column(a) - 1 + s.off(a)
+                if f.scope_closer(a) >= 0 && f.scope_closer(a) == a {
+                    if s.is_set(a) { now = s.of(a) }
+                } else {
+                    now = want
+                    s.keep(a, now)
+                }
+            }
+        }
+        // A line inside a scope that is off by as much as the scope is right.
+        if check >= 0 && !exact && (f.cond(check) >= 0 || (f.scope_opener(check) >= 0 && f.scope_opener(check) == check)) {
+            let owner = if f.cond(check) >= 0 { f.inner_cond(check) } else { f.scope_condition(check) }
+            let off = s.off(f.first_on_line(S_SPACE, owner, true))
+            if (off < 0 && found > now) || (off > 0 && found < now) { s.moved[check.to_u64()] = off.to_i32() }
+        }
+        // The end of a scope goes back to where the scope started.
+        let closes = if check >= 0 {
+            is_open(scopes, check) || (f.scope_condition(check) >= 0 && f.scope_closer(check) == check && f.line(check) != f.line(f.scope_opener(check)))
+        } else { is_open(scopes, x) }
+        if closes {
+            let closer = at
+            if scopes.len() > 0 { scopes.truncate(scopes.len() - 1) }
+            if f.scope_condition(closer) >= 0 {
+                let a = f.line_start(f.scope_condition(closer), S_SPACE_HTML, S_SPACE)
+                now = f.column(a) - 1 + s.off(a)
+                s.keep(closer, now)
+                if f.k(closer) == T_CLOSE_CURLY_BRACKET { exact = true } else { check = -1 }
+            }
+        }
+        if check >= 0 && f.is_in(check, S_SCOPE_OPENERS) && f.scope_opener(check) >= 0 {
+            exact = true
+            if loose_end > check {
+                loose.retain { e => e >= x }
+                for e in loose { if e >= check && f.same_conds(check, e) { exact = false; break } }
+            }
+            if scopes.len() > 0 {
+                let last = scopes[scopes.len() - 1].condition
+                if f.scope_closer(last) >= 0 && f.level(last) == f.level(check) && f.scope_closer(last) == f.scope_closer(check) {
+                    now -= step
+                    s.keep(last, now)
+                }
+            }
+            if f.k(check) == T_CLOSURE && found > now {
+                want = round_up(found, step)
+                exact = false
+            }
+        }
+        if check >= 0 {
+            let k = f.k(check)
+            if has(S_METHOD_PREFIXES, k) && f.k(check + 1) != T_DOUBLE_COLON {
+                let next = f.code_from(check + 1)
+                if (next < 0 || !f.is_in(next, S_NOT_PREFIXED)) && f.k(f.paren_owner_of(check)) != T_FUNCTION { exact = true }
+            }
+            if k == T_OPEN_TAG || k == T_OPEN_TAG_WITH_ECHO {
+                want = f.column(check) - 1
+                if f.cond(check) >= 0 {
+                    let close = f.prev_kind(T_CLOSE_TAG, check - 1, 0)
+                    if close >= 0 && f.same_conds(check, close) {
+                        let owner = f.inner_cond(check)
+                        if f.line(f.scope_closer(owner)) != f.line(check) && s.is_set(f.scope_opener(owner)) { want = s.of(f.scope_opener(owner)) }
+                    }
+                }
+            }
+            if k == T_CLOSE_TAG {
+                exact = true
+                want = round_up(now, step)
+            }
+            if k == T_ELSE { exact = true }
+            if k == T_OBJECT_OPERATOR || k == T_NULLSAFE_OBJECT_OPERATOR { exact = false }
+            if want < 0 { want = now }
+            if !has(skip, k) && ((found != want && exact) || (found < want && !exact)) {
+                s.moved[check.to_u64()] = (want - found).to_i32()
+                let least = if exact { "" } else { "at least " }
+                r.fix(f, check, if exact { "IncorrectExact" } else { "Incorrect" }, "Line indented incorrectly; expected $least${f.indents(want, found, p.scope_tabs)}")
+            }
+            x = check
+        }
+        let k = f.k(x)
+        if k == T_OPEN_SHORT_ARRAY {
+            loose.push(f.bracket_closer(x))
+            loose_end = std.num.max(loose_end, f.bracket_closer(x))
+        }
+        if k == T_START_HEREDOC || k == T_START_NOWDOC {
+            let end = f.next_in(set_of([T_END_HEREDOC, T_END_NOWDOC]), x + 1, f.n)
+            if end < 0 { break }
+            x = end
+            let next = f.code_from(x + 1)
+            if f.k(next) == T_COMMA { x = next }
+            continue
+        }
+        if k == T_CONSTANT_ENCAPSED_STRING || k == T_DOUBLE_QUOTED_STRING {
+            let next = f.next_not(set_of([k]), x + 1, f.n)
+            if next >= 0 { x = next - 1 }
+            continue
+        }
+        if k == T_DOC_COMMENT_OPEN_TAG {
+            x = f.comment_end(x)
+            continue
+        }
+        if k == T_OPEN_TAG || k == T_OPEN_TAG_WITH_ECHO {
+            now = if check < 0 { f.indent(f.first_on_line(S_SPACE, x, true)) } else { f.column(x) - 1 }
+            open_tag = x
+            now = round_up(now + s.off(x), step)
+            s.keep(x, now)
+            continue
+        }
+        if k == T_CLOSE_TAG {
+            if f.line(open_tag) != f.line(x) {
+                now = f.column(x) - 1
+                close_tag = x
+            } else { now = if close_tag < 0 { 0 } else { f.column(close_tag) - 1 } }
+            now = round_up(now + s.off(x), step)
+            s.keep(x, now)
+            continue
+        }
+        let closer = f.scope_closer(x)
+        if (k == T_CLOSURE || k == T_ANON_CLASS) && closer >= 0 {
+            if f.line(x) == f.line(closer) { x = closer; continue }
+            let a = f.line_start(x, S_SPACE, S_SPACE)
+            open_scope(mut scopes, closer, f.scope_condition(x))
+            now = round_down(f.column(a) - 1 + step + s.off(a), step)
+            x = f.scope_opener(x)
+            s.keep(x, now)
+            continue
+        }
+        let owner = f.scope_condition(x)
+        if owner >= 0 && f.scope_opener(x) == x {
+            if f.line(x) == f.line(closer) { x = closer; continue }
+            if f.k(owner) == T_FN { x = closer; continue }
+            if f.is_in(owner, S_SCOPE_OPENERS) {
+                now += step
+                s.keep(x, now)
+                open_scope(mut scopes, closer, owner)
+                continue
+            }
+        }
+        if owner >= 0 && closer == x && (f.k(owner) == T_CLOSURE || f.k(owner) == T_ANON_CLASS || f.k(owner) == T_MATCH) {
+            let parens = or_zero(f.inner_paren(x))
+            let condition = or_zero(f.inner_cond(x))
+            let prev: i64 = -1
+            if parens > 0 && parens > condition {
+                prev = f.code_before(parens - 1)
+                condition = 0
+            } else if condition > 0 { prev = condition }
+            if prev < 0 {
+                prev = f.assignment_before(owner - 1)
+                if prev < 0 { prev = x }
+            }
+            let a = f.first_on_line(S_SPACE, prev, true)
+            prev = f.statement_start(a, S_NONE)
+            if prev != a { a = f.first_on_line(S_SPACE, prev, true) }
+            now = f.column(a) - 1
+            if condition > 0 { now += step }
+            if f.scope_closer(a) >= 0 && f.scope_closer(a) == a && (condition == 0 || f.scope_opener(condition) < a) { now = s.of(a) }
+            now = round_up(now, step)
+            s.keep(a, now)
+        }
+    }
+    f.n
+}
+
+priv fn is_open(scopes: Vec<Open>, closer: i64) -> bool {
+    for o in scopes { if o.closer == closer { return true } }
+    false
+}
+
+priv fn open_scope(mut scopes: Vec<Open>, closer: i64, condition: i64) {
+    for i in 0..scopes.len() { if scopes[i].closer == closer { scopes[i].condition = condition; return } }
+    scopes.push(Open { closer, condition })
+}
+
+priv fn File.indents(f: File, want: i64, found: i64, tabs: bool) -> str {
+    if !tabs { return "$want spaces, found $found" }
+    let by = if f.tab_width == 0 { 4 } else { f.tab_width }
+    let left = found % by
+    if left == 0 { return "${want / by} tabs, found ${found / by}" }
+    if found / by > 0 { "${want / by} tabs, found ${found / by} tabs and $left spaces" } else { "${want / by} tabs, found $left spaces" }
+}

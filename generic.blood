@@ -1,0 +1,527 @@
+/// The Generic rules.
+namespace whiff
+
+pub const S_SPACE: [u64; 4] = set_of([T_WHITESPACE])
+priv const S_HTML_SPACE: [u64; 4] = set_of([T_WHITESPACE, T_INLINE_HTML])
+/// What a rule answers when it has no wish about the tokens that follow.
+pub const ON: i64 = -1
+
+pub fn inline_control_structure(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    if f.scope_opener(i) >= 0 { return ON }
+    let k = f.k(i)
+    let closer = f.paren_closer(i)
+    if k == T_ELSE && f.k(f.code_from(i + 1)) == T_IF { return ON }
+    if (k == T_WHILE || k == T_FOR) && closer >= 0 {
+        let next = f.code_from(closer + 1)
+        if next < 0 || f.k(next) == T_SEMICOLON { return ON }
+    }
+    if (f.paren_opener(i) < 0 || closer < 0) && k != T_ELSE {
+        if k != T_DO { return ON }
+        let w = f.next_kind(T_WHILE, i + 1, f.n)
+        if w >= 0 && (f.paren_opener(w) < 0 || f.paren_closer(w) < 0) { return ON }
+    }
+    let next = f.code_from((if closer >= 0 { closer } else { i }) + 1)
+    if next < 0 { return ON }
+    if f.k(next) == T_OPEN_CURLY_BRACKET || f.k(next) == T_COLON { return f.n }
+    if p.inline_error { r.fix(f, i, "NotAllowed", "Inline control structures are not allowed") }
+    else { r.warn_fix(f, i, "Discouraged", "Inline control structures are discouraged") }
+    ON
+}
+
+pub fn byte_order_mark(f: File, i: i64, mut r: Report) -> i64 {
+    if i != 0 { return f.n }
+    let t = f.text(i)
+    let name = if t.len >= 3 && t[0] == 0xEF && t[1] == 0xBB && t[2] == 0xBF { "UTF-8" }
+        else if t.len >= 2 && t[0] == 0xFE && t[1] == 0xFF { "UTF-16 (BE)" }
+        else if t.len >= 2 && t[0] == 0xFF && t[1] == 0xFE { "UTF-16 (LE)" }
+        else { "" }
+    if name != "" { r.error(f, i, "Found", "File contains $name byte order mark, which may corrupt your application") }
+    f.n
+}
+
+pub fn line_endings(f: File, p: Props, mut r: Report) -> i64 {
+    let found = match f.eol { .Lf => r"\n", .CrLf => r"\r\n", .Cr => r"\r" }
+    if found == p.eol { return f.n }
+    if found == r"\n" && f.line(f.n - 1) == 1 && !f.is(f.n - 1, "\n") { return f.n }
+    r.fix(f, 0, "InvalidEOLChar", "End of line character is invalid; expected \"${p.eol}\" but found \"$found\"")
+    f.n
+}
+
+pub fn line_length(f: File, p: Props, mut r: Report) -> i64 {
+    let i: i64 = 1
+    while i < f.n {
+        if f.column(i) == 1 { f.check_length(i - 1, p, mut r) }
+        i += 1
+    }
+    f.check_length(i - 1, p, mut r)
+    f.n
+}
+
+/// Checks the line that ends with token `last`.
+priv fn File.check_length(f: File, last: i64, p: Props, mut r: Report) {
+    let i = last
+    if f.column(i) == 1 && f.length(i) == 0 { return }
+    if f.column(i) != 1 && f.is(i, f.eol.text()) { i -= 1 }
+    let k = f.k(i)
+    let comment = has(S_COMMENT_TOKENS, k)
+    let length = f.column(i) + f.length(i) - 1
+    if length <= p.line_limit && (p.absolute_line_limit <= 0 || length <= p.absolute_line_limit) { return }
+    let alone = comment && f.line(i) != f.line(f.code_before(i - 1))
+    if alone && has(S_PHPCS_COMMENT_TOKENS, k) { return }
+    if p.ignore_comments && comment {
+        if alone { return }
+        length -= f.length(i)
+    }
+    if alone && length > p.line_limit {
+        // A comment that can't be split, such as one long URL, may stay.
+        let t = f.text(i)
+        let lead: u64 = 0
+        while lead < t.len && (t[lead] == '/' || t[lead] == '#' || t[lead] == '\t' || t[lead] == ' ') { lead += 1 }
+        let indent = f.column(i) - 1 + lead.to_i64()
+        let solid = f.length(i)
+        let s = t.len
+        while s > 0 {
+            s -= 1
+            if t[s] == ' ' { solid -= s.to_i64() + 1; break }
+        }
+        if solid + indent > p.line_limit { return }
+    }
+    if p.absolute_line_limit > 0 && length > p.absolute_line_limit {
+        r.error(f, i, "MaxExceeded", "Line exceeds maximum limit of ${p.absolute_line_limit} characters; contains $length characters")
+    } else if length > p.line_limit {
+        r.warn(f, i, "TooLong", "Line exceeds ${p.line_limit} characters; contains $length characters")
+    }
+}
+
+priv const S_BEFORE_SEMICOLON: [u64; 4] = set_of([T_SEMICOLON, T_OPEN_TAG, T_OPEN_TAG_WITH_ECHO, T_PHPCS_IGNORE])
+
+pub fn multiple_statements(f: File, i: i64, mut r: Report) -> i64 {
+    let fixable = true
+    let prev = i
+    while true {
+        prev = f.prev_in(S_BEFORE_SEMICOLON, prev - 1, 0)
+        let k = f.k(prev)
+        if prev < 0 || k == T_OPEN_TAG || k == T_OPEN_TAG_WITH_ECHO { return ON }
+        if k != T_PHPCS_IGNORE { break }
+        fixable = false
+    }
+    if f.line(prev) != f.line(i) || f.in_for(i) || f.in_for(prev) { return ON }
+    r.error_if(f, i, fixable, "SameLine", "Each PHP statement must be on a line by itself")
+    ON
+}
+
+/// Whether token `i` is between the parentheses of a `for`.
+priv fn File.in_for(f: File, i: i64) -> bool {
+    let n = f.nest(i)
+    while n >= 0 {
+        let owner = f.paren_owner(f.nests[n.to_u64()].token.to_i64())
+        if owner >= 0 && f.k(owner) == T_FOR { return true }
+        n = f.nests[n.to_u64()].up.to_i64()
+    }
+    false
+}
+
+priv const S_EMPTY_AMP: [u64; 4] = both(S_EMPTY_TOKENS, set_of([T_BITWISE_AND]))
+priv const S_IN_CALL: [u64; 4] = set_of([T_COMMA, T_CLOSURE, T_FN, T_ANON_CLASS, T_OPEN_SHORT_ARRAY, T_MATCH])
+
+pub fn call_argument_spacing(f: File, i: i64, mut r: Report) -> i64 {
+    let open = f.code_from(i + 1)
+    if f.k(open) != T_OPEN_PARENTHESIS || f.paren_closer(open) < 0 { return ON }
+    let before = f.k(f.prev_not(S_EMPTY_AMP, i - 1, 0))
+    if before == T_FUNCTION || before == T_CLASS { return ON }
+    if f.k(i) == T_CLOSE_CURLY_BRACKET && f.scope_condition(i) >= 0 { return ON }
+    f.argument_spacing(open, mut r)
+    ON
+}
+
+pub fn File.argument_spacing(f: File, open: i64, mut r: Report) {
+    let close = f.paren_closer(open)
+    let x = open
+    while true {
+        x = f.next_in(S_IN_CALL, x + 1, close)
+        if x < 0 { return }
+        let k = f.k(x)
+        if k == T_CLOSURE || k == T_ANON_CLASS || k == T_MATCH { x = std.num.max(f.scope_closer(x), x); continue }
+        if k == T_FN { x = std.num.max(f.scope_closer(x) - 1, x); continue }
+        if k == T_OPEN_SHORT_ARRAY { x = std.num.max(f.bracket_closer(x), x); continue }
+        if f.inner_paren(x) != open { continue }
+        if f.k(x - 1) == T_WHITESPACE && !f.is_in(f.code_before(x - 2), S_HEREDOC_TOKENS) {
+            r.fix(f, x, "SpaceBeforeComma", "Space found before comma in argument list")
+        }
+        if f.k(x + 1) != T_WHITESPACE {
+            if x + 1 != close { r.fix(f, x, "NoSpaceAfterComma", "No space found after comma in argument list") }
+        } else if f.line(f.code_from(x + 1)) == f.line(x) {
+            let space = f.length(x + 1)
+            if space > 1 { r.fix(f, x, "TooMuchSpaceAfterComma", "Expected 1 space after comma in argument list; $space found") }
+        }
+    }
+}
+
+priv const S_CONST_END: [u64; 4] = set_of([T_EQUAL, T_SEMICOLON])
+
+pub fn upper_case_constant(f: File, i: i64, mut r: Report) -> i64 {
+    if f.k(i) == T_CONST {
+        let eq = f.next_in(S_CONST_END, i + 1, f.n)
+        if eq < 0 || f.k(eq) != T_EQUAL { return ON }
+        let name = f.prev_not(S_EMPTY_TOKENS, eq - 1, i + 1)
+        if name < 0 { return ON }
+        if has_lower(f.text(name)) {
+            r.error(f, name, "ClassConstantNotUpperCase", "Class constants must be uppercase; expected ${upper_text(f.text(name))} but found ${f.string(name)}")
+        }
+        return ON
+    }
+    if !f.is_ci(i, "define") { return ON }
+    let before = f.k(f.code_before(i - 1))
+    if before == T_OBJECT_OPERATOR || before == T_DOUBLE_COLON || before == T_NULLSAFE_OBJECT_OPERATOR || before == T_NEW { return ON }
+    if f.attribute_opener(i) >= 0 { return ON }
+    let open = f.code_from(i + 1)
+    if open < 0 || f.k(open) != T_OPEN_PARENTHESIS { return ON }
+    let name = f.code_from(open + 1)
+    if name < 0 || f.k(name) != T_CONSTANT_ENCAPSED_STRING { return ON }
+    let t = f.text(name)
+    let cut = t.len
+    while cut > 0 && t[cut - 1] != '\\' { cut -= 1 }
+    if has_lower(t[cut..t.len]) {
+        r.error(f, name, "ConstantNotUpperCase", "Constants must be uppercase; expected ${text_of(t[0..cut])}${upper_text(t[cut..t.len])} but found ${f.string(name)}")
+    }
+    ON
+}
+
+/// Up to 40 characters after the first `start` in `b`.
+pub fn snippet(b: [u8], start: str) -> str {
+    let at = if start == "" { 0 } else if find_in(b, start) is .Some(x) { x + start.len() } else { 0 }
+    let end = std.num.min(at + 40, b.len)
+    let s = text_of(b[at..end])
+    if b.len - at > 40 { s.push("...") }
+    s
+}
+
+pub fn alternative_php_tags(f: File, i: i64, mut r: Report) -> i64 {
+    // `<%` and `<script language="php">` are plain text to PHP 7 and later.
+    if f.k(i) != T_INLINE_HTML || f.is_blank(i) { return ON }
+    let t = f.text(i)
+    if script_tag(t) is .Some(span) {
+        let (a, b) = span
+        let tag = text_of(t[a..b])
+        r.error(f, i, "ScriptOpenTagFound", "Script style opening tag used; expected \"<?php\" but found \"$tag${snippet(t, tag)}\"")
+    } else if find_in(t, "<%=") is .Some(_) {
+        r.warn(f, i, "MaybeASPShortOpenTagFound", "Possible use of ASP style short opening tags detected; found: <%=${snippet(t, "<%=")}")
+    } else if find_in(t, "<%") is .Some(_) {
+        r.warn(f, i, "MaybeASPOpenTagFound", "Possible use of ASP style opening tags detected; found: <%${snippet(t, "<%")}")
+    }
+    ON
+}
+
+/// Where a `<script ... language="php" ...>` is in `b`.
+priv fn script_tag(b: [u8]) -> Option<(u64, u64)> {
+    for i in 0..b.len {
+        if b[i] != '<' || !reads(b, i, "<script ") { continue }
+        let end = i + 8
+        while end < b.len && b[end] != '>' { end += 1 }
+        if end >= b.len { return .None }
+        let x = i + 8
+        while x < end {
+            if reads(b, x, "language=") {
+                let y = x + 9
+                if peek(b, y) == '"' || peek(b, y) == '\'' { y += 1 }
+                if reads(b, y, "php") { return .Some((i, end + 1)) }
+            }
+            x += 1
+        }
+    }
+    .None
+}
+
+pub fn short_open_tag(f: File, i: i64, mut r: Report) -> i64 {
+    let k = f.k(i)
+    if k == T_OPEN_TAG_WITH_ECHO {
+        let next = f.code_from(i + 1)
+        if f.k(next) != T_CLOSE_TAG {
+            let word = f.string(next)
+            r.fix(f, i, "EchoFound", "Short PHP opening tag used with echo; expected \"<?php echo $word ...\" but found \"${f.string(i)} $word ...\"")
+        }
+    }
+    if k != T_INLINE_HTML { return ON }
+    let t = f.text(i)
+    let open = find_in(t, "<?") ?? t.len
+    if open == t.len { return ON }
+    let x = i
+    let closed = false
+    while x < f.n && f.k(x) == T_INLINE_HTML {
+        if last_of(f.text(x), "?>") is .Some(at) {
+            if x != i || at > open { closed = true; break }
+        }
+        x += 1
+    }
+    if closed {
+        r.warn(f, i, "PossibleFound", "Possible use of short open tags detected; found: <?${snippet(t, "<?")}")
+        if x - 1 > i { return x }
+    }
+    ON
+}
+
+/// Where `needle` last is in `b`.
+pub fn last_of(b: [u8], needle: str) -> Option<u64> {
+    let n = needle.len()
+    if n > b.len { return .None }
+    let w: [u8] = needle
+    let i = b.len - n + 1
+    while i > 0 {
+        i -= 1
+        if b[i..(i + n)] == w { return .Some(i) }
+    }
+    .None
+}
+
+priv const S_LITERALS: [u64; 4] = set_of([T_TRUE, T_FALSE, T_NULL])
+priv const S_DECLARED_TYPE: [u64; 4] = both(S_EMPTY_TOKENS, set_of([
+    T_CALLABLE, T_SELF, T_PARENT, T_FALSE, T_TRUE, T_NULL, T_STRING, T_NS_SEPARATOR, T_NAMESPACE, T_TYPE_UNION,
+    T_TYPE_INTERSECTION, T_TYPE_OPEN_PARENTHESIS, T_TYPE_CLOSE_PARENTHESIS, T_NULLABLE,
+]))
+priv const S_BODY_START: [u64; 4] = set_of([T_SEMICOLON, T_OPEN_CURLY_BRACKET])
+
+pub fn lower_case_constant(f: File, i: i64, mut r: Report) -> i64 {
+    let k = f.k(i)
+    if has(S_LITERALS, k) {
+        literal_case(f, i, mut r)
+        return ON
+    }
+    // Types may spell these words any way they like: other rules look at those.
+    if k == T_CONST { return f.next_kind(T_EQUAL, i + 1, f.n) }
+    if k != T_FUNCTION && k != T_CLOSURE && k != T_FN { return f.next_not(S_DECLARED_TYPE, i + 1, f.n) }
+    if f.paren_closer(i) < 0 { return ON }
+    let end = f.paren_closer(i)
+    if f.scope_opener(i) >= 0 { end = f.scope_opener(i) } else {
+        let x = end + 1
+        while x < f.n {
+            if f.is_in(x, S_BODY_START) { end = x; break }
+            x += 1
+        }
+    }
+    if f.next_in(S_LITERALS, f.paren_opener(i), end) < 0 { return end }
+    for p in f.parameters(i) {
+        if p.default_token < 0 { continue }
+        let stop = if p.comma_token < 0 { f.paren_closer(i) } else { p.comma_token }
+        for x in p.default_token..stop { if f.is_in(x, S_LITERALS) { literal_case(f, x, mut r) } }
+    }
+    end
+}
+
+priv fn literal_case(f: File, i: i64, mut r: Report) {
+    if has_upper(f.text(i)) {
+        r.fix(f, i, "Found", "TRUE, FALSE and NULL must be lowercase; expected \"${lower_text(f.text(i))}\" but found \"${f.string(i)}\"")
+    }
+}
+
+/// `s` with its control characters and spaces made visible, as PHP_CodeSniffer prints them.
+pub fn visible(b: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in b {
+        let mark = match c { '\r' => r"\r", '\n' => r"\n", '\t' => r"\t", ' ' => "·", _ => "" }
+        if mark == "" { out.push_byte(c) } else {
+            out.push_str("\u{1B}[30;1m")
+            out.push_str(mark)
+            out.push_str("\u{1B}[0m")
+        }
+    }
+    text_of(out.view_of())
+}
+
+pub fn lower_case_keyword(f: File, i: i64, mut r: Report) -> i64 {
+    let t = f.text(i)
+    if has_upper(t) {
+        let shown = visible(t)
+        r.fix(f, i, "Found", "PHP keywords must be lowercase; expected \"${lower_text(shown)}\" but found \"$shown\"")
+    }
+    ON
+}
+
+priv fn is_php_type(b: [u8]) -> bool {
+    if b.len < 3 || b.len > 8 { return false }
+    match lower_text(b) {
+        "self" | "parent" | "array" | "callable" | "bool" | "float" | "int" | "string" | "iterable" | "void"
+        | "object" | "mixed" | "static" | "false" | "true" | "null" | "never" => true,
+        _ => false,
+    }
+}
+
+priv fn type_case(f: File, i: i64, b: [u8], code: str, what: str, mut r: Report) {
+    if has_upper(b) && is_php_type(b) {
+        r.fix(f, i, code, "PHP $what must be lowercase; expected \"${lower_text(b)}\" but found \"${text_of(b)}\"")
+    }
+}
+
+/// Checks each single-token name in the type from `a` to `b`.
+priv fn type_cases(f: File, a: i64, b: i64, code: str, what: str, mut r: Report) {
+    let first: i64 = -1
+    let count: u64 = 0
+    let x = a
+    while x <= b + 1 {
+        let k = if x > b { T_TYPE_UNION } else { f.k(x) }
+        if k == T_TYPE_UNION || k == T_TYPE_INTERSECTION || k == T_TYPE_OPEN_PARENTHESIS || k == T_TYPE_CLOSE_PARENTHESIS {
+            if count == 1 { type_case(f, first, f.text(first), code, what, mut r) }
+            count = 0
+        } else if !is_empty(k) {
+            if count == 0 { first = x }
+            count += 1
+        }
+        x += 1
+    }
+}
+
+priv const S_EMPTY_NULLABLE: [u64; 4] = both(S_EMPTY_TOKENS, set_of([T_NULLABLE]))
+
+pub fn lower_case_type(f: File, i: i64, mut r: Report) -> i64 {
+    let k = f.k(i)
+    if has(S_CAST_TOKENS, k) {
+        let t = f.text(i)
+        if has_upper(t) {
+            r.fix(f, i, "TypeCastFound", "PHP type casts must be lowercase; expected \"${lower_text(t)}\" but found \"${text_of(t)}\"")
+        }
+        return ON
+    }
+    if has(S_OO_SCOPE_TOKENS, k) {
+        let end = f.scope_closer(i)
+        if f.scope_opener(i) < 0 || end < 0 { return ON }
+        let x = f.scope_opener(i) + 1
+        while x < end {
+            let c = f.k(x)
+            if c == T_FUNCTION && f.scope_closer(x) >= 0 { x = f.scope_closer(x) }
+            else if c == T_CONST {
+                let from = f.next_not(S_EMPTY_NULLABLE, x + 1, f.n)
+                if from < 0 { return ON }
+                let eq = f.next_in(S_CONST_END, from + 1, f.n)
+                if eq < 0 || f.k(eq) != T_EQUAL { return ON }
+                let name = f.code_before(eq - 1)
+                if from != name {
+                    let to = f.code_before(name - 1)
+                    let what = "constant type declarations"
+                    if from != to { type_cases(f, from, to, "ConstantTypeFound", what, mut r) }
+                    else { type_case(f, from, f.text(from), "ConstantTypeFound", what, mut r) }
+                }
+            } else if c == T_VARIABLE {
+                let m = f.member(x, mut r)
+                if m.is == Membership.Misplaced { return ON }
+                if m.is == Membership.Yes && m.kind != "" {
+                    let what = "property type declarations"
+                    if m.type_token != m.type_end { type_cases(f, m.type_token, m.type_end, "PropertyTypeFound", what, mut r) }
+                    else { type_case(f, m.type_token, m.kind, "PropertyTypeFound", what, mut r) }
+                }
+            }
+            x += 1
+        }
+        return ON
+    }
+    let fun = f.function(i)
+    if fun.returns != "" {
+        let what = "return type declarations"
+        if fun.return_token != fun.return_end { type_cases(f, fun.return_token, fun.return_end, "ReturnTypeFound", what, mut r) }
+        else { type_case(f, fun.return_token, fun.returns, "ReturnTypeFound", what, mut r) }
+    }
+    for p in f.parameters(i) {
+        let hint = bytes_of(p.hint)
+        let s: u64 = 0
+        while s < hint.len && hint[s] == '?' { s += 1 }
+        if s == hint.len { continue }
+        let what = "parameter type declarations"
+        if p.hint_token != p.hint_end { type_cases(f, p.hint_token, p.hint_end, "ParamTypeFound", what, mut r) }
+        else { type_case(f, p.hint_token, hint[s..hint.len], "ParamTypeFound", what, mut r) }
+    }
+    ON
+}
+
+priv const S_TAB_TOKENS: [u64; 4] = set_of([
+    T_WHITESPACE, T_INLINE_HTML, T_DOC_COMMENT_WHITESPACE, T_DOC_COMMENT_STRING, T_COMMENT, T_END_HEREDOC,
+    T_END_NOWDOC, T_YIELD_FROM,
+])
+
+/// Whether a line of a comment starts with just one space; the original passes over those.
+priv fn one_space_first(b: [u8]) -> bool { b.len > 1 && b[0] == ' ' && trim_start(b).len + 1 == b.len }
+
+pub fn tab_indent(f: File, mut r: Report) -> i64 {
+    let i: i64 = 0
+    while i < f.n {
+        let k = f.k(i)
+        if has(S_TAB_TOKENS, k) && holds(f.source(i), '\t') && !(k == T_COMMENT && one_space_first(f.source(i))) {
+            let first = f.column(i) == 1
+            let text = if first { "Spaces must be used to indent lines; tabs are not allowed" } else { "Spaces must be used for alignment; tabs are not allowed" }
+            let code = if first { "TabsUsed" } else { "NonIndentTabsUsed" }
+            if k == T_END_HEREDOC || k == T_END_NOWDOC { r.error(f, i, "${code}HeredocCloser", text) }
+            else { r.fix(f, i, code, text) }
+        }
+        i += 1
+    }
+    f.n
+}
+
+pub fn holds(b: [u8], c: u8) -> bool {
+    for x in b { if x == c { return true } }
+    false
+}
+
+pub fn increment_spacing(f: File, i: i64, mut r: Report) -> i64 {
+    let name = if f.k(i) == T_DEC { "decrement" } else { "increment" }
+    let code = "SpaceAfter${capital(name)}"
+    let next = f.code_from(i + 1)
+    if next >= 0 && (f.k(next) == T_VARIABLE || f.k(next) == T_STRING) {
+        if next == i + 1 { return ON }
+        let comment = f.next_not(S_SPACE, i + 1, f.n) != next
+        let found = if comment { "comment" } else if f.line(i) != f.line(next) { "newline" } else { "${f.length(i + 1)}" }
+        r.error_if(f, i, !comment, code, "Expected no spaces between the $name operator and ${f.string(next)}; $found found")
+        return ON
+    }
+    let prev = f.code_before(i - 1)
+    let k = f.k(prev)
+    if prev >= 0 && (k == T_VARIABLE || k == T_STRING || k == T_CLOSE_SQUARE_BRACKET) {
+        if prev == i - 1 { return ON }
+        let comment = f.prev_not(S_SPACE, i - 1, 0) != prev
+        let found = if comment { "comment" } else if f.line(i) != f.line(prev) { "newline" } else { "${f.length(i - 1)}" }
+        r.error_if(f, i, !comment, code, "Expected no spaces between ${f.string(prev)} and the $name operator; $found found")
+    }
+    ON
+}
+
+/// The opening brace of a function goes on its own line.
+pub fn brace_on_next_line(f: File, i: i64, prefix: str, mut r: Report) {
+    let brace = f.scope_opener(i)
+    if brace < 0 { return }
+    let close = f.paren_closer(i)
+    if f.k(i) == T_CLOSURE {
+        let u = f.next_kind(T_USE, close + 1, brace)
+        if u >= 0 { close = f.paren_closer(f.next_kind(T_OPEN_PARENTHESIS, u + 1, f.n)) }
+    }
+    let prev = f.prev_not(S_EMPTY_TOKENS, brace - 1, close)
+    let diff = f.line(brace) - f.line(prev)
+    if diff == 0 { r.fix(f, brace, "BraceOnSameLine", "Opening brace should be on a new line") }
+    else if diff > 1 {
+        let same = f.prev_not(S_SPACE, brace - 1, close) == prev
+        r.error_if(f, brace, same, "BraceSpacing", "Opening brace should be on the line after the declaration; found ${diff - 1} blank line(s)")
+    }
+    let next = f.next_not(both(S_PHPCS_COMMENT_TOKENS, S_SPACE), brace + 1, f.n)
+    if f.line(next) == f.line(brace) && next != f.scope_closer(i) {
+        r.fix(f, brace, "ContentAfterBrace", "Opening brace must be the last content on the line")
+    }
+    if diff != 1 { return }
+    let want = f.column(f.first_on_line(S_SPACE, i, true)) - 1
+    let found = f.column(brace) - 1
+    if want != found { r.fix(f, brace, "BraceIndent", "Opening brace indented incorrectly; expected $want spaces, found $found") }
+}
+
+/// The opening brace of a function goes on the line of its declaration.
+pub fn brace_on_same_line(f: File, i: i64, mut r: Report) {
+    let brace = f.scope_opener(i)
+    if brace < 0 { return }
+    let diff = f.line(brace) - f.line(f.code_before(brace - 1))
+    if diff > 0 { r.fix(f, brace, "BraceOnNewLine", "Opening brace should be on the same line as the declaration") }
+    let next = f.next_not(both(S_PHPCS_COMMENT_TOKENS, S_SPACE), brace + 1, f.n)
+    if f.line(next) == f.line(brace) && next != f.scope_closer(i) && f.k(next) != T_CLOSE_TAG {
+        r.fix(f, brace, "ContentAfterBrace", "Opening brace must be the last content on the line")
+    }
+    if diff > 0 { return }
+    let before = f.text(brace - 1)
+    let length = if f.k(brace - 1) != T_WHITESPACE { "0" }
+        else if same(before, "\t") { r"\t" }
+        else if before.len == 1 && same(f.source(brace - 1), "\t") { r"\t" }
+        else { "${before.len}" }
+    if length != "1" { r.fix(f, brace, "SpaceBeforeBrace", "Expected 1 space before opening brace; found $length") }
+}

@@ -1,0 +1,351 @@
+/// Reads rulesets: which rules run, how their messages change, and which files they skip.
+namespace whiff
+
+/// Something the person who runs the program has to know or fix.
+pub struct Trouble { text: str }
+
+/// A path pattern of a ruleset, ready to match.
+pub struct Pattern {
+    pub text: str
+    /// Whether it is matched against the path inside the checked folder.
+    pub relative: bool = false
+    pub regex: regex.PcreMatcher
+}
+
+/// What a ruleset says about a code: a whole standard, a rule, or one message of a rule.
+pub struct CodeRule {
+    pub severity: i64 = UNCHANGED
+    pub level: Option<Level> = .None
+    pub message: str = ""
+    pub ignore: Vec<Pattern> = []
+    pub include: Vec<Pattern> = []
+}
+
+pub const UNCHANGED: i64 = -1
+
+pub struct Property { pub code: str, pub name: str, pub value: str, pub items: Vec<str>, pub own: bool }
+
+pub struct Rules {
+    pub name: str = ""
+    /// The rules that run, in order: numbers in `RULE_NAMES`.
+    pub on: Vec<u8> = []
+    /// For each kind of token, the rules that look at it.
+    pub by_kind: Vec<Vec<u8>> = []
+    pub props: Props = Props {}
+    /// Where each code is in `changes`.
+    pub codes: Map<str, u64>
+    pub changes: Vec<CodeRule> = []
+    pub properties: Vec<Property> = []
+    pub ignore: Vec<Pattern> = []
+    /// Rules the standard names that this program doesn't have.
+    pub missing: Vec<str> = []
+    /// Folders of the standards read so far, where more of their rules may be.
+    pub dirs: Vec<str> = []
+}
+
+pub fn Rules.new() -> Rules { Rules { codes: Map.new<str, u64>() } }
+
+/// A pattern the way PHP_CodeSniffer reads it: `*` is any text and `\,` a comma.
+pub fn Pattern.of(text: str, relative: bool) -> Pattern fails { Trouble } {
+    let re = text.replace(r"\,", "\u{1}").replace("*", ".*").replace("\u{1}", ",")
+    try {
+        Pattern { text: text.clone(), relative, regex: regex.compile_pcre_with(re, regex.PcreOptions { case_insensitive: true, need_captures: false })? }
+    } catch { regex.Refused { .. } => fail Trouble { text: "The path pattern \"$text\" can't be read." } }
+}
+
+pub fn Pattern.matches(p: Pattern, path: str) -> bool { p.regex.is_match(path) }
+
+/// Whether an element is only for phpcbf, which this program doesn't replace.
+priv fn Element.applies(e: Element) -> bool {
+    if e.attr("phpcs-only") is .Some(v) { return v == "true" }
+    !(e.attr("phpcbf-only") is .Some(_))
+}
+
+priv fn Element.child(e: Element, name: str) -> Option<str> {
+    for c in e.children { if c.name == name && c.applies() { return .Some(c.text.trim().clone()) } }
+    .None
+}
+
+/// The codes of a rule, from the widest: `PSR2`, `PSR2.Files`, `PSR2.Files.ClosingTag`.
+priv fn dots(code: str) -> u64 {
+    let n: u64 = 0
+    for c in bytes_of(code) { if c == '.' { n += 1 } }
+    n
+}
+
+/// The place of `code` in `changes`, made when it isn't there.
+pub fn Rules.touch(mut r: Rules, code: str) -> u64 {
+    if r.codes.get_cloned(code) is .Some(i) { return i }
+    r.codes.insert(code.clone(), r.changes.len())
+    r.changes.push(CodeRule {})
+    r.changes.len() - 1
+}
+
+/// What the ruleset says about `code`; `.None` when it says nothing.
+pub fn Rules.at(r: Rules, code: str) -> Option<u64> { r.codes.get_cloned(code) }
+
+pub fn Rules.set_severity(mut r: Rules, code: str, severity: i64) {
+    let i = r.touch(code)
+    r.changes[i].severity = severity
+}
+
+pub fn Rules.severity_of(r: Rules, code: str) -> i64 {
+    if r.at(code) is .Some(i) { r.changes[i].severity } else { UNCHANGED }
+}
+
+priv fn dir_of(path: str) -> str {
+    if last_of(path, "/") is .Some(i) { if i == 0 { "/" } else { path[0..(i)].clone() } } else { "." }
+}
+
+pub fn join_path(dir: str, path: str) -> str { if path.starts_with("/") { path.clone() } else { "$dir/$path" } }
+
+/// The rules in folder `dir`/Sniffs of a standard, or only those of one category.
+priv fn Rules.rules_in(dir: str, category: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let standard = dir[((last_of(dir, "/") ?? 0) + 1)..(dir.len())].clone()
+    let groups = try { std.sys.Fs.list("$dir/Sniffs")? } catch { std.sys.IoError { .. } => [] }
+    for g in groups {
+        if category != "" && g.name != category { continue }
+        let files = try { std.sys.Fs.list("$dir/Sniffs/${g.name}")? } catch { std.sys.IoError { .. } => [] }
+        for f in files { if f.name.ends_with("Sniff.php") { out.push("$standard.${g.name}.${f.name[0..(f.name.len() - 9)]}") } }
+    }
+    out.sort()
+    out
+}
+
+/// The rules PHP_CodeSniffer ships whose names start with `prefix`.
+priv fn shipped(prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in KNOWN_RULES { if n.starts_with(prefix) { out.push(n.clone()) } }
+    out
+}
+
+/// The ruleset of a standard that comes with the program.
+priv fn built_in(name: str) -> str {
+    match name {
+        "PSR1" => PSR1, "PSR2" => PSR2, "PSR12" => PSR12,
+        "WordPress" => WORDPRESS, "WordPress-Core" => WORDPRESS_CORE, "WordPress-Docs" => WORDPRESS_DOCS, "WordPress-Extra" => WORDPRESS_EXTRA,
+        // The WordPress standards name it for its helpers; it has no rules.
+        "PHPCSUtils" => "<ruleset name=\"PHPCSUtils\"/>",
+        _ => "",
+    }
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+/// Reads a standard: its name, or the path of its folder or ruleset file.
+pub fn Rules.standard(mut r: Rules, name: str, mut o: Options) -> Vec<str> needs { std.sys.Fs } fails { Trouble } {
+    // An installed standard goes before the one that comes with the program.
+    if built_in(name) != "" && name.starts_with("PSR") { return r.read(built_in(name), name, "", mut o)? }
+    for dir in o.installed {
+        if exists("$dir/$name/ruleset.xml") { return r.read_file("$dir/$name/ruleset.xml", mut o)? }
+        if exists("$dir/ruleset.xml") && dir.ends_with("/$name") { return r.read_file("$dir/ruleset.xml", mut o)? }
+    }
+    if exists("$name/ruleset.xml") { return r.read_file("$name/ruleset.xml", mut o)? }
+    if built_in(name) != "" { return r.read(built_in(name), name, "", mut o)? }
+    let known = shipped("$name.")
+    if known.len() > 0 && !name.contains(".") && !name.contains("/") { return known }
+    if exists(name) { return r.read_file(name, mut o)? }
+    fail Trouble { text: "The \"$name\" coding standard is not installed. PSR1, PSR2, PSR12 and WordPress come with phpwhiff." }
+}
+
+priv fn Rules.read_file(mut r: Rules, path: str, mut o: Options) -> Vec<str> needs { std.sys.Fs } fails { Trouble } {
+    let text = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { path: p, kind } => fail Trouble { text: "$p can't be read: $kind" } }
+    let dir = dir_of(path)
+    r.dirs.push(dir.clone())
+    r.read(text, path, dir, mut o)?
+}
+
+/// Reads one ruleset and answers the rules it switches on, in order.
+priv fn Rules.read(mut r: Rules, text: [u8], from: str, dir: str, mut o: Options) -> Vec<str> needs { std.sys.Fs } fails { Trouble } {
+    let root = try { read_xml(text)? } catch { BadXml { line, what } => fail Trouble { text: "Ruleset $from is not valid: line $line, $what" } }
+    let own = if dir == "" { shipped("$from.") } else { Rules.rules_in(dir, "") }
+    let included = own.clone()
+    let listed: Vec<str> = []
+    let excluded: Vec<str> = []
+    if r.name == "" { r.name = root.attr("name") ?? from }
+    for e in root.children {
+        if e.name == "config" && e.applies() { o.config(e.attr("name") ?? "", e.attr("value") ?? "", dir) }
+    }
+    for e in root.children {
+        if e.name != "rule" || !e.applies() { continue }
+        let ref = e.attr("ref") ?? ""
+        if ref == "" { continue }
+        let all = r.expand(ref, dir, mut o)?
+        let fresh: Vec<str> = []
+        for s in all { if !listed.contains(s) { fresh.push(s.clone()); listed.push(s.clone()) } }
+        for s in all { if !included.contains(s) { included.push(s.clone()) } }
+        if dots(ref) == 3 && !ref.starts_with(".") && !ref.contains("/") {
+            let rule = ref[0..(last_of(ref, ".") ?? 0)].clone()
+            if r.severity_of(rule) == 0 { r.set_severity(ref, 5) }
+            else if fresh.len() > 0 && !own.contains(fresh[0]) {
+                r.set_severity(rule, 0)
+                r.set_severity(ref, 5)
+            }
+        }
+        for x in e.children {
+            if x.name != "exclude" || !x.applies() { continue }
+            let name = x.attr("name") ?? ""
+            if name == "" { continue }
+            if dots(name) == 3 { r.set_severity(name, 0) } else {
+                for s in r.expand(name, dir, mut o)? { excluded.push(s.clone()) }
+            }
+        }
+        r.apply_rule(e, ref, fresh)?
+    }
+    let args: Vec<str> = []
+    for e in root.children {
+        if e.name != "arg" || !e.applies() { continue }
+        let value = e.attr("value")
+        if e.attr("name") is .Some(name) {
+            if value is .Some(v) { args.push("--$name=$v") } else { args.push("--$name") }
+        } else if value is .Some(v) { args.push("-$v") }
+    }
+    if o.files.len() == 0 {
+        for e in root.children { if e.name == "file" && e.applies() { args.push(join_path(if dir == "" { "." } else { dir }, e.text.trim().clone())) } }
+    }
+    o.take(args, true, dir)?
+    for e in root.children {
+        if e.name == "exclude-pattern" && e.applies() { r.ignore.push(Pattern.of(e.text.trim().clone(), (e.attr("type") ?? "") == "relative")?) }
+    }
+    included.retain { s => !excluded.contains(s) }
+    included
+}
+
+/// The rules a reference stands for.
+priv fn Rules.expand(mut r: Rules, ref: str, dir: str, mut o: Options) -> Vec<str> needs { std.sys.Fs } fails { Trouble } {
+    if ref.starts_with("Internal.") { return [] }
+    let path = if ref.starts_with(".") && dir != "" { "$dir/$ref" } else if ref.starts_with("~/") { "${o.home}/${ref[2..(ref.len())]}" } else { ref.clone() }
+    if path.contains("/") || path.ends_with(".xml") {
+        if path.ends_with("Sniff.php") && exists(path) {
+            let parts = path.split("/")
+            let n = parts.len()
+            if n < 4 { fail Trouble { text: "Referenced sniff \"$ref\" does not exist." } }
+            let name = parts[n - 1]
+            return ["${parts[n - 4]}.${parts[n - 2]}.${name[0..(name.len() - 9)]}"]
+        }
+        if exists("$path/ruleset.xml") { return r.read_file("$path/ruleset.xml", mut o)? }
+        if exists("$path/Sniffs") { return Rules.rules_in(path, "") }
+        if exists(path) { return r.read_file(path, mut o)? }
+    }
+    let parts = ref.split(".")
+    let standard = parts[0].clone()
+    if parts.len() == 1 {
+        try { return r.standard(ref, mut o)? } catch { Trouble { .. } => fail Trouble { text: "Referenced sniff \"$ref\" does not exist." } }
+    }
+    let name = if parts.len() == 2 { "$standard.${parts[1]}" } else { "$standard.${parts[1]}.${parts[2]}" }
+    let found: Vec<str> = []
+    for n in KNOWN_RULES { if n == name || (parts.len() == 2 && n.starts_with("$name.")) { found.push(n.clone()) } }
+    if found.len() > 0 { return found }
+    let places = o.installed.clone()
+    for d in r.dirs { places.push(d.clone()) }
+    for place in places {
+        let base = if exists("$place/$standard/Sniffs") { "$place/$standard" } else if place.ends_with("/$standard") { place.clone() } else { continue }
+        for n in Rules.rules_in(base, parts[1]) { if parts.len() == 2 || n == name { found.push(n.clone()) } }
+        if found.len() > 0 { return found }
+    }
+    fail Trouble { text: "Referenced sniff \"$ref\" does not exist." }
+}
+
+/// Applies what a `<rule>` changes to the codes it speaks of.
+priv fn Rules.apply_rule(mut r: Rules, e: Element, ref: str, fresh: Vec<str>) fails { Trouble } {
+    let codes: Vec<str> = [ref.clone()]
+    let parts = ref.split(".")
+    let blank = false
+    for p in parts { if p == "" { blank = true } }
+    if parts.len() <= 2 || blank || ref.contains("/") { for s in fresh { codes.push(s.clone()) } }
+    for code in codes {
+        if e.child("severity") is .Some(v) { r.set_severity(code, number(v)) }
+        if e.child("type") is .Some(v) {
+            let level = low_of(v)
+            if level != "error" && level != "warning" { fail Trouble { text: "Message type \"$level\" for \"$code\" is invalid; must be \"error\" or \"warning\"." } }
+            let i = r.touch(code)
+            r.changes[i].level = .Some(if level == "error" { Level.Error } else { Level.Warning })
+        }
+        if e.child("message") is .Some(v) {
+            let i = r.touch(code)
+            r.changes[i].message = v
+        }
+        for x in e.children {
+            if !x.applies() { continue }
+            if x.name == "properties" {
+                for p in x.children {
+                    if p.name != "property" || !p.applies() { continue }
+                    let items: Vec<str> = []
+                    let list = (p.attr("type") ?? "") == "array"
+                    let name = p.attr("name") ?? ""
+                    if list && (p.attr("extend") ?? "") == "true" {
+                        for q in r.properties { if q.code == code && q.name == name { items = q.items.clone() } }
+                    }
+                    for item in p.children { if item.name == "element" && item.applies() { items.push(if item.attr("key") is .Some(k) { "$k=${item.attr("value") ?? ""}" } else { item.attr("value") ?? "" }) } }
+                    let value = p.attr("value") ?? ""
+                    if list && value != "" { for v in value.split(",") { items.push(v.trim().clone()) } }
+                    r.properties.push(Property { code: code.clone(), name, value, items, own: code == ref })
+                }
+            }
+            if x.name == "exclude-pattern" || x.name == "include-pattern" {
+                let p = Pattern.of(x.text.trim().clone(), (x.attr("type") ?? "") == "relative")?
+                let i = r.touch(code)
+                if x.name == "exclude-pattern" { r.changes[i].ignore.push(p) } else { r.changes[i].include.push(p) }
+            }
+        }
+    }
+}
+
+/// The number at the start of `s`, as PHP reads it; 0 for none.
+pub fn number(s: str) -> i64 {
+    let t = trim_start(s)
+    let minus = t.len > 0 && t[0] == '-'
+    let n: i64 = 0
+    for c in t[(if minus { 1 } else { 0 })..t.len] {
+        if c < '0' || c > '9' || n > 1000000000 { break }
+        n = n * 10 + (c - '0').to_i64()
+    }
+    if minus { -n } else { n }
+}
+
+/// The number of rule `name`; `.None` when this program doesn't have it.
+pub fn rule_number(name: str) -> Option<u8> {
+    for i in 0..RULE_COUNT { if RULE_NAMES[i] == name { return .Some(i.to_u8()) } }
+    .None
+}
+
+/// Whether every message of rule `name` is switched off.
+priv fn Rules.is_silent(r: Rules, name: str) -> bool {
+    if r.severity_of(name) != 0 { return false }
+    for code in r.codes.keys_view() { if code.starts_with("$name.") && r.severity_of(code) > 0 { return false } }
+    true
+}
+
+/// Takes the rules that were asked for and gets everything ready to run.
+pub fn Rules.finish(mut r: Rules, names: Vec<str>, o: Options) fails { Trouble } {
+    let seen: Vec<str> = []
+    for name in names {
+        if seen.contains(name) { continue }
+        seen.push(name.clone())
+        let low = low_of(name)
+        if (o.only.len() > 0 && !o.only.contains(low)) || o.except.contains(low) { continue }
+        if rule_number(name) is .Some(n) { r.on.push(n) } else if !r.is_silent(name) { r.missing.push(name.clone()) }
+    }
+    for k in 0..256 {
+        let list: Vec<u8> = []
+        for n in r.on { if has(RULE_TOKENS[n.to_u64()], k.to_u8()) { list.push(n) } }
+        r.by_kind.push(list)
+    }
+    for p in r.properties {
+        if rule_number(p.code) is .Some(n) {
+            if r.on.contains(n) && !r.props.set(p.code, p.name, p.value, p.items) && p.own {
+                fail Trouble { text: "Property \"${p.name}\" does not exist on sniff ${p.code}." }
+            }
+        }
+    }
+}
+
+priv fn is_true(v: str) -> bool { v != "" && v != "false" && v != "0" }
+
+priv fn token_kind(name: str) -> Option<u8> {
+    for i in 0..TOKEN_NAMES.len { if TOKEN_NAMES[i] == name { return .Some(i.to_u8()) } }
+    .None
+}

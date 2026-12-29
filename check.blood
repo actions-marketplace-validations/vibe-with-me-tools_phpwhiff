@@ -1,0 +1,259 @@
+/// Runs the rules over one file and sorts out what they find.
+namespace whiff
+
+/// A finding as it is reported.
+pub struct Message {
+    pub line: i32
+    pub column: i32
+    pub level: Level
+    pub fixable: bool
+    pub severity: i64
+    pub source: str
+    pub text: str
+}
+
+pub struct Result {
+    pub path: str
+    pub errors: i64 = 0
+    pub warnings: i64 = 0
+    pub fixable: i64 = 0
+    /// Whether a comment asks to skip the file.
+    pub ignored: bool = false
+    /// Whether a comment in the file changes a setting.
+    pub sets: bool = false
+    pub classes: Vec<ClassName> = []
+    pub messages: Vec<Message> = []
+}
+
+const NO_CODE: str = "No PHP code was found in this file and short open tags are not allowed by this install of PHP. This file may be using short open tags but PHP does not allow them."
+
+/// Whether the first two lines ask to skip the whole file.
+priv fn skips_file(b: [u8]) -> bool {
+    let end: u64 = 0
+    let lines = 0u64
+    while end < b.len && lines < 2 { if b[end] == '\n' { lines += 1 }; end += 1 }
+    let head = b[0..end]
+    if find_in(head, "@codingStandardsIgnoreFile") is .Some(_) { return true }
+    for i in 0..head.len { if (head[i] == 'p' || head[i] == 'P') && reads(head, i, "phpcs:ignorefile") { return true } }
+    false
+}
+
+priv fn is_mixed(b: [u8], eol: Eol) -> bool {
+    let i: u64 = 0
+    while i < b.len {
+        let c = b[i]
+        if c == '\r' || c == '\n' {
+            match eol {
+                .Lf => if c == '\r' { return true },
+                .Cr => if c == '\n' { return true },
+                .CrLf => { if c != '\r' || peek(b, i + 1) != '\n' { return true }; i += 1 },
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Checks the source of one file.
+pub fn check_source(path: str, move src: Vec<u8>, r: Rules, o: Options) -> Result {
+    let out = Result { path: path.clone() }
+    if o.annotations && skips_file(src) { out.ignored = true; return out }
+    let f = File {}
+    try { f = File.parse(path, src, o.tab_width, o.annotations)? } catch { TooDeep {} => {
+        let report = Report {}
+        report.add(f, 0, .Warning, false, true, "Internal.Tokenizer.Exception", "Maximum nesting level reached; file could not be processed")
+        r.judge(f, report, o, mut out)
+        return out
+    } }
+    let report = Report {}
+    for x in o.faults { if x.path == path { report.fault = .Some(x.clone()) } }
+    if is_mixed(f.data.view_of()[0..f.source_len], f.eol) {
+        report.add(f, 0, .Warning, false, true, "Internal.LineEndings.Mixed", "File has mixed line endings; this may cause incorrect results")
+    }
+    if r.run(f, mut report, o) { r.judge(f, report, o, mut out) } else { out.ignored = true }
+    out.classes = report.classes
+    out.sets = f.settings.len() > 0
+    out
+}
+
+/// Runs the rules on every token; false when a comment asks to skip the file.
+priv fn Rules.run(r: Rules, f: File, mut report: Report, o: Options) -> bool {
+    let until: [i64; 256] = [0; 256]
+    let props = r.props.clone()
+    for (name, value) in o.wordpress { props.set("Config.WordPress", name, value, []) }
+    let coded = false
+    let next_setting: u64 = 0
+    let names: Vec<str> = ["WordPress.Security.EscapeOutput.UnsafePrintingFunction", "WordPress.Security.EscapeOutput", "WordPress.Security", "WordPress"]
+    for c in names { let s = r.severity_of(c); if s != UNCHANGED { report.unsafe_shows = s >= o.error_severity; break } }
+    if !r.covers(names, f.path) { report.unsafe_shows = false }
+    for i in 0..f.n {
+        let k = f.kinds[i.to_u64()]
+        if o.annotations && has(S_NOTES, k) {
+            if k == T_PHPCS_IGNORE_FILE { return false }
+            if find_in(f.text(i), "@codingStandards") is .Some(_) {
+                if find_in(f.text(i), "@codingStandardsIgnoreFile") is .Some(_) { return false }
+                old_setting(f.text(i), mut props)
+            }
+            while next_setting < f.settings.len() && f.settings[next_setting].token <= i {
+                let s = f.settings[next_setting]
+                if s.token == i && s.property != "customPrintingFunctions" { props.set(s.sniff, s.property, s.value, all_of(s.value)) }
+                next_setting += 1
+            }
+        }
+        if k != T_INLINE_HTML { coded = true }
+        for rule in r.by_kind[k.to_u64()] {
+            if until[rule.to_u64()] > i { continue }
+            report.sniff = rule
+            let to = run_rule(rule, f, i, props, mut report)
+            if to != ON { until[rule.to_u64()] = to }
+        }
+    }
+    if !coded && f.path != "STDIN" { report.add(f, 0, .Warning, false, true, "Internal.NoCodeFound", NO_CODE) }
+    true
+}
+
+/// The items of a list in a comment; unlike elsewhere, empty ones count.
+priv fn all_of(v: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v != "" { for x in v.split(",") { out.push(x.trim().clone()) } }
+    out
+}
+
+priv const S_NOTES: [u64; 4] = set_of([T_COMMENT, T_PHPCS_IGNORE_FILE, T_PHPCS_SET, T_DOC_COMMENT_STRING, T_DOC_COMMENT_TAG])
+
+/// `@codingStandardsChangeSetting Standard.Category.Rule property value`
+priv fn old_setting(b: [u8], mut p: Props) {
+    if find_in(b, "@codingStandardsChangeSetting") is .Some(at) {
+        let rest = text_of(b[std.num.min(at + 30, b.len)..b.len])
+        let parts = rest.split(" ")
+        if parts.len() >= 2 {
+            let value = trim_both(std.text.join(parts.view_of()[2..].to_vec(), " "))
+            let e = value.len
+            while e > 0 && (value[e - 1] == '*' || value[e - 1] == '/' || is_space(value[e - 1])) { e -= 1 }
+            let v = text_of(value[0..e])
+            let _known = p.set(parts[0], parts[1], v, list_of(v))
+        }
+    }
+}
+
+priv fn rank(l: Level) -> i32 { if l == Level.Warning { 0 } else { 1 } }
+
+/// What a ruleset, a comment or an option leaves of a finding.
+priv fn Rules.judge(r: Rules, f: File, report: Report, o: Options, mut out: Result) {
+    for i in 0..report.findings.len() {
+        let x = report.findings[i]
+        let rule = RULE_NAMES[x.sniff.to_u64()]
+        let source = if x.full { x.code.clone() } else { "$rule.${x.code}" }
+        let codes: Vec<str> = [source.clone()]
+        if !x.full {
+            codes.push(rule.clone())
+            codes.push(rule[0..(last_of(rule, ".") ?? 0)].clone())
+            codes.push(rule[0..(find_in(rule, ".") ?? 0)].clone())
+        }
+        // `--sniffs` leaves out the messages that no rule makes.
+        if x.full && o.only.len() > 0 { continue }
+        if f.is_ignored(x.line, codes) { continue }
+        let level = x.level
+        for c in codes { if r.at(c) is .Some(n) { if r.changes[n].level is .Some(l) { if l != level { level = l; break } } } }
+        let limit = if level == Level.Error { o.error_severity } else { o.warning_severity }
+        if limit == 0 { continue }
+        let severity = x.severity
+        for c in codes { let s = r.severity_of(c); if s != UNCHANGED { severity = s; break } }
+        if limit > severity || !r.covers(codes, f.path) { continue }
+        let text = x.text.clone()
+        if r.at(source) is .Some(n) { if r.changes[n].message != "" { text = reword(r.changes[n].message, x.text, x.sniff) } }
+        if level == Level.Error { out.errors += 1 } else { out.warnings += 1 }
+        if x.fixable { out.fixable += 1 }
+        out.messages.push(Message { line: x.line, column: x.column, level, fixable: x.fixable, severity, source, text })
+    }
+    out.messages.sort_by { a, b =>
+        let first = a.line.cmp(b.line)
+        if first != std.Ordering.Equal { return first }
+        let second = a.column.cmp(b.column)
+        if second != std.Ordering.Equal { return second }
+        // Warnings go before errors at the same place.
+        rank(a.level).cmp(rank(b.level))
+    }
+}
+
+/// A ruleset's own message, with the values that the original one has at its `%s`.
+priv fn reword(message: str, was: str, rule: u8) -> str {
+    if !message.contains("%") { return message.clone() }
+    let values: Vec<str> = []
+    let weight: u64 = 0
+    for (n, t) in TEMPLATES {
+        if n != rule { continue }
+        if values_of(t, bytes_of(was)) is .Some(found) { if t.len() >= weight { values = found; weight = t.len() } }
+    }
+    let b = bytes_of(message)
+    let out = std.bytes.Bytes.new()
+    let next: u64 = 0
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] != '%' || i + 1 >= b.len { out.push_byte(b[i]); i += 1; continue }
+        i += 1
+        if b[i] == '%' { out.push_byte('%'); i += 1; continue }
+        // `%2$s` names a value, `%s` takes the next one.
+        let at = next
+        if b[i] >= '1' && b[i] <= '9' && i + 2 < b.len && b[i + 1] == '$' { at = (b[i] - 49).to_u64(); i += 2 } else { next += 1 }
+        if at < values.len() { out.push_str(values[at]) }
+        i += 1
+    }
+    text_of(out.view_of())
+}
+
+/// What stands at the `%s` of template `t` in the text `b`.
+priv fn values_of(t: str, b: [u8]) -> Option<Vec<str>> {
+    let parts = t.replace("%d", "%s").split("%s")
+    if !starts(b, 0, parts[0]) { return .None }
+    let at = parts[0].len()
+    let out: Vec<str> = []
+    for n in 1..parts.len() {
+        let part = parts[n]
+        let end = b.len
+        if n + 1 < parts.len() || part.len() > 0 {
+            let here: Option<u64> = if n + 1 == parts.len() { if ends(b, bytes_of(part)) { .Some(b.len - at - part.len()) } else { .None } } else { find_in(b[at..b.len], part) }
+            if here is .Some(d) { end = at + d } else { return .None }
+        }
+        if end < at { return .None }
+        out.push(text_of(b[at..end]))
+        at = end + part.len()
+    }
+    if at == b.len { .Some(out) } else { .None }
+}
+
+priv fn ends(b: [u8], s: [u8]) -> bool { b.len >= s.len && b[(b.len - s.len)..b.len] == s }
+
+test "finds the values of a message" {
+    let found = values_of("Expected %s spaces; %s found", bytes_of("Expected 1 spaces; newline found")) ?? []
+    assert std.text.join(found, "|") == "1|newline"
+    assert values_of("Expected %s spaces", bytes_of("Something else")) is .None
+}
+
+pub fn File.is_ignored(f: File, line: i32, codes: Vec<str>) -> bool {
+    let l = line.to_u64()
+    if l >= f.ignored.len() || f.ignored[l] == 0 { return false }
+    let g = f.ignores[f.ignored[l].to_u64()]
+    if g.all && g.except.len() == 0 { return true }
+    let off = g.all
+    for c in codes { if g.codes.contains(c) { off = true } }
+    if off { for c in codes { if g.except.contains(c) { return false } } }
+    off
+}
+
+/// Whether the path patterns of these codes let them report on `path`.
+priv fn Rules.covers(r: Rules, codes: Vec<str>, path: str) -> bool {
+    if path == "STDIN" { return true }
+    let included = true
+    let asked = false
+    for code in codes {
+        if r.at(code) is .Some(n) {
+            let c = r.changes[n]
+            if c.include.len() > 0 {
+                for p in c.include { if p.matches(path) { asked = true; included = true; break } }
+                if !asked { asked = true; included = false }
+            } else { for p in c.ignore { if p.matches(path) { return false } } }
+        }
+    }
+    included
+}

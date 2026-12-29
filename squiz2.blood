@@ -1,0 +1,395 @@
+/// More rules of the Squiz standard, about code: the ones that the WordPress standards add.
+namespace whiff
+
+/// PHP_CodeSniffer's `findNext` with its `local` switch: the search ends with the statement.
+pub fn File.next_local(f: File, set: [u64; 4], from: i64, end: i64, other: bool) -> i64 {
+    let x = from
+    while x < end && x < f.n {
+        if has(set, f.k(x)) != other { return x }
+        if f.k(x) == T_SEMICOLON { break }
+        x += 1
+    }
+    -1
+}
+
+pub fn rtrim(b: [u8]) -> [u8] {
+    let e = b.len
+    while e > 0 && is_trimmed(b[e - 1]) { e -= 1 }
+    b[0..e]
+}
+
+/// Text with its line ends and tabs written out.
+pub fn escaped(s: str) -> str { s.replace("\n", r"\n").replace("\r", r"\r").replace("\t", r"\t") }
+
+pub fn duplicate_argument(f: File, i: i64, mut r: Report) -> i64 {
+    let seen: Vec<str> = []
+    for x in (f.paren_opener(i) + 1)..f.paren_closer(i) {
+        if f.k(x) != T_VARIABLE { continue }
+        let name = f.string(x)
+        if seen.contains(name) { r.error(f, x, "Found", "Variable \"$name\" appears more than once in function declaration") } else { seen.push(name) }
+    }
+    ON
+}
+
+pub fn increment_usage(f: File, i: i64, mut r: Report) -> i64 {
+    let k = f.k(i)
+    if k == T_INC || k == T_DEC {
+        let after = f.k(i - 1) == T_VARIABLE || (f.k(i - 1) == T_STRING && (f.k(i - 2) == T_OBJECT_OPERATOR || f.k(i - 2) == T_NULLSAFE_OBJECT_OPERATOR))
+        let start = if after { i + 1 } else { i + 2 }
+        let next = f.code_from(start)
+        if next < 0 { return ON }
+        if f.is_in(next, S_ARITHMETIC_TOKENS) {
+            r.error(f, i, "NotAllowed", "Increment and decrement operators cannot be used in an arithmetic operation")
+            return ON
+        }
+        let prev = f.code_before(start - 3)
+        if prev < 0 { return ON }
+        if f.k(next) == T_STRING_CONCAT || f.k(prev) == T_STRING_CONCAT {
+            r.error(f, i, "NoBrackets", "Increment and decrement operators must be bracketed when used in string concatenation")
+        }
+        return ON
+    }
+    f.assignment_as_increment(i, mut r)
+    ON
+}
+
+const S_ASSIGNED_ENDS: [u64; 4] = set_of([T_SEMICOLON, T_CLOSE_PARENTHESIS, T_CLOSE_SQUARE_BRACKET, T_CLOSE_CURLY_BRACKET])
+const S_COUNTING: [u64; 4] = both(S_EMPTY_TOKENS, set_of([T_LNUMBER, T_VARIABLE, T_PLUS, T_MINUS, T_OPEN_PARENTHESIS]))
+const S_PLUS_MINUS: [u64; 4] = set_of([T_PLUS, T_MINUS])
+
+priv fn File.only_one(f: File, kind: u8, from: i64, end: i64) -> i64 {
+    let first = f.next_kind(kind, from, end)
+    if first < 0 || f.next_kind(kind, first + 1, end) >= 0 { return -1 }
+    first
+}
+
+priv fn File.assignment_as_increment(f: File, i: i64, mut r: Report) {
+    let assigned = f.code_before(i - 1)
+    if f.k(assigned) != T_VARIABLE { return }
+    let end = f.next_in(S_ASSIGNED_ENDS, i, f.n)
+    if end < 0 || f.next_not(S_COUNTING, i + 1, end) >= 0 { return }
+    let plain = f.k(i) == T_EQUAL
+    let used: i64 = -1
+    if plain {
+        used = f.only_one(T_VARIABLE, i + 1, end)
+        if used < 0 || !f.is(used, f.string(assigned)) { return }
+    } else if f.next_kind(T_VARIABLE, i + 1, end) >= 0 { return }
+    let one = f.only_one(T_LNUMBER, i + 1, end)
+    if one < 0 || !f.is(one, "1") { return }
+    let plus = f.text(i)[0] == '+'
+    if plain {
+        let sign = f.next_in(S_PLUS_MINUS, used + 1, end)
+        if sign < 0 { return }
+        plus = f.k(sign) == T_PLUS
+    } else if f.prev_kind(T_MINUS, one - 1, i) >= 0 { plus = !plus }
+    let what = if plus { "Increment" } else { "Decrement" }
+    let sign = if plus { "++" } else { "--" }
+    r.error(f, i, "Found", "$what operators should be used where possible; found \"${f.join(assigned, end - assigned + 1)}\" but expected \"$sign${f.string(assigned)}\"")
+}
+
+pub fn logical_operator(f: File, i: i64, mut r: Report) -> i64 {
+    let word = lower_text(f.text(i))
+    r.error(f, i, "NotAllowed", "Logical operator \"$word\" is prohibited; use \"${if word == "and" { "&&" } else { "||" }}\" instead")
+    ON
+}
+
+pub const S_ANY_FUNCTION: [u64; 4] = set_of([T_FUNCTION, T_CLOSURE, T_FN])
+const S_VARIABLE_PREFIX: [u64; 4] = both(S_EMPTY_TOKENS, set_of([T_STRING, T_NS_SEPARATOR, T_DOUBLE_COLON, T_ASPERAND, T_DOLLAR, T_SELF, T_PARENT, T_STATIC]))
+const S_FINE_BEFORE_ASSIGNED: [u64; 4] = both(S_VARIABLE_PREFIX, set_of([T_VARIABLE, T_OPEN_TAG, T_GOTO_LABEL, T_INLINE_THEN, T_INLINE_ELSE, T_SEMICOLON, T_CLOSE_PARENTHESIS]))
+const S_CONTROL: [u64; 4] = set_of([T_IF, T_ELSEIF, T_SWITCH, T_CASE, T_FOR, T_MATCH])
+
+/// Whether some parentheses around token `i` belong to a word of `set`.
+pub fn File.in_parens_of(f: File, i: i64, set: [u64; 4]) -> bool {
+    let n = f.nest(i)
+    while n >= 0 {
+        let owner = f.paren_owner(f.nests[n.to_u64()].token.to_i64())
+        if owner >= 0 && f.is_in(owner, set) { return true }
+        n = f.nests[n.to_u64()].up.to_i64()
+    }
+    false
+}
+
+pub fn multiple_assignments(f: File, i: i64, mut r: Report) -> i64 {
+    let function = f.prev_local(S_ANY_FUNCTION, i - 1, 0, false)
+    if function >= 0 && (f.paren_closer(function) < 0 || (f.paren_opener(function) < i && f.paren_closer(function) > i)) { return ON }
+    if f.in_parens_of(i, set_of([T_WHILE])) || has(S_OO_SCOPE_TOKENS, f.inner_cond_kind(i)) { return ON }
+    let x = i - 1
+    while x >= 0 {
+        let k = f.k(x)
+        if k == T_SEMICOLON || k == T_OPEN_CURLY_BRACKET || k == T_CLOSE_TAG { return ON }
+        if f.paren_opener(x) >= 0 && f.paren_opener(x) < x { x = f.paren_opener(x) }
+        else if f.bracket_opener(x) >= 0 { x = f.bracket_opener(x) }
+        else if k == T_VARIABLE {
+            let prev = f.code_before(x - 1)
+            if f.k(prev) != T_OBJECT_OPERATOR { break }
+            x = prev
+        }
+        x -= 1
+    }
+    if x <= 0 { return ON }
+    let start = f.statement_start(x, S_NONE)
+    x = f.prev_not(S_VARIABLE_PREFIX, x - 1, 0)
+    if x < start && f.k(x) != T_OPEN_PARENTHESIS && f.k(x) != T_OPEN_SQUARE_BRACKET { x = start }
+    if f.k(x) == T_OPEN_PARENTHESIS && f.paren_owner(x) >= 0 && f.k(f.paren_owner(x)) == T_FOR { return ON }
+    if f.is_in(x, S_FINE_BEFORE_ASSIGNED) { return ON }
+    r.error(f, i, if f.in_parens_of(i, S_CONTROL) { "FoundInControlStructure" } else { "Found" }, "Assignments must be the first block of code on a line")
+    ON
+}
+
+pub fn size_in_loop(f: File, i: i64, mut r: Report) -> i64 {
+    let start = f.paren_opener(i)
+    let end = f.paren_closer(i)
+    if start < 0 { return ON }
+    if f.k(i) == T_FOR {
+        start = f.next_kind(T_SEMICOLON, start + 1, f.n)
+        end = f.prev_kind(T_SEMICOLON, end - 1, 0)
+    }
+    for x in (start + 1)..std.num.max(end, start + 1) {
+        if f.k(x) != T_STRING || !(f.is(x, "sizeof") || f.is(x, "strlen") || f.is(x, "count")) { continue }
+        if f.k(x - 1) == T_OBJECT_OPERATOR || f.k(x - 1) == T_NULLSAFE_OBJECT_OPERATOR { continue }
+        r.error(f, x, "Found", "The use of ${f.string(x)}() inside a loop condition is not allowed; assign the return value to a variable and use the variable in the loop condition instead")
+    }
+    ON
+}
+
+pub fn eval_call(f: File, i: i64, mut r: Report) -> i64 { r.warn(f, i, "Discouraged", "Use of eval() is discouraged"); ON }
+
+const S_CASE_ENDS: [u64; 4] = set_of([T_CASE, T_DEFAULT, T_CLOSE_CURLY_BRACKET, T_ENDSWITCH])
+const S_EXPRESSION_BEFORE: [u64; 4] = set_of([T_INLINE_THEN, T_INLINE_ELSE, T_COALESCE, T_COALESCE_EQUAL, T_FN_ARROW])
+const S_NOT_CODE: [u64; 4] = both(both(S_EMPTY_TOKENS, S_BRACKET_TOKENS), set_of([T_SEMICOLON]))
+const S_DECLARATIONS: [u64; 4] = both(S_OO_SCOPE_TOKENS, set_of([T_FUNCTION, T_CLOSURE]))
+
+pub fn non_executable(f: File, i: i64, mut r: Report) -> i64 {
+    let k = f.k(i)
+    let word = match k { T_BREAK => "BREAK", T_CONTINUE => "CONTINUE", T_RETURN => "RETURN", T_THROW => "THROW", T_EXIT => "EXIT", _ => "GOTO" }
+    let text = "Code after the $word statement on line ${f.line(i)} cannot be executed"
+    let prev = f.code_before(i - 1)
+    if k == T_EXIT && f.k(prev) == T_NS_SEPARATOR { prev = f.code_before(prev - 1) }
+    if k == T_EXIT || k == T_THROW {
+        if f.is_in(prev, S_BOOLEAN_OPERATORS) && !(k == T_THROW && f.k(prev) == T_LOGICAL_XOR) { return ON }
+        if f.is_in(prev, S_EXPRESSION_BEFORE) { return ON }
+    }
+    let owner = f.paren_owner(prev)
+    if f.k(prev) == T_ELSE || (prev >= 0 && owner >= 0 && (f.k(owner) == T_IF || f.k(owner) == T_ELSEIF)) { return ON }
+    if k == T_RETURN {
+        let next = f.code_from(i + 1)
+        if f.k(next) == T_SEMICOLON {
+            next = f.code_from(next + 1)
+            if f.k(next) == T_CLOSE_CURLY_BRACKET {
+                let of = f.k(f.scope_condition(next))
+                if of == T_FUNCTION || of == T_CLOSURE {
+                    r.warn(f, i, "ReturnNotRequired", "Empty return statement not required here")
+                    return ON
+                }
+            }
+        }
+    }
+    if f.scope_opener(i) >= 0 {
+        let of = f.k(f.scope_condition(i))
+        if of == T_CASE || of == T_DEFAULT {
+            let end = f.statement_end(i, S_NONE)
+            let next = f.next_in(S_CASE_ENDS, end + 1, f.n)
+            let last = f.line(end)
+            for x in (i + 1)..next {
+                if f.blank(x) || f.line(x) <= last { continue }
+                r.warn(f, x, "Unreachable", text)
+                last = f.line(x)
+            }
+            return ON
+        }
+    }
+    let end = f.n - 1
+    let condition = f.inner_cond(i)
+    if condition >= 0 {
+        let closer = f.scope_closer(condition)
+        if closer < 0 || (f.k(condition) == T_SWITCH && k == T_BREAK) { return ON }
+        end = closer
+        for x in (i + 1)..closer { if f.scope_closer(x) == closer { end = x - 1; break } }
+    } else if k == T_BREAK { return ON }
+    let start = i + 1
+    while start < f.n && start != end {
+        let at = f.k(start)
+        if at == T_OPEN_PARENTHESIS && f.paren_closer(start) >= 0 { start = f.paren_closer(start) }
+        else if at == T_OPEN_CURLY_BRACKET && f.bracket_closer(start) >= 0 { start = f.bracket_closer(start) }
+        else if at == T_SEMICOLON || at == T_CLOSE_TAG { break }
+        start += 1
+    }
+    if start >= f.n { return ON }
+    let last = f.line(start)
+    let x = start + 1
+    while x < end {
+        let at = f.k(x)
+        if has(S_NOT_CODE, at) { x += 1; continue }
+        if has(S_DECLARATIONS, at) {
+            if f.scope_closer(x) < 0 { return ON }
+            x = f.scope_closer(x) + 1
+            continue
+        }
+        if (at == T_INLINE_HTML && f.is_blank(x)) || at == T_OPEN_TAG { x += 1; continue }
+        if f.line(x) > last {
+            r.warn(f, x, "Unreachable", text)
+            last = f.line(x)
+        }
+        x += 1
+    }
+    ON
+}
+
+pub fn concat_spacing(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    if i + 2 >= f.n { return ON }
+    let prev = f.k(f.code_before(i - 1))
+    let any = prev == T_END_HEREDOC || prev == T_END_NOWDOC
+    let before: i64 = 0
+    if !any && f.k(i - 1) == T_WHITESPACE { before = if f.line(i - 2) != f.line(i) { NEWLINE } else { f.length(i - 1) } }
+    let after: i64 = 0
+    if f.k(i + 1) == T_WHITESPACE { after = if f.line(i + 2) != f.line(i) { NEWLINE } else { f.length(i + 1) } }
+    let want = p.concat_spacing
+    let fine_before = any || (before == want && before != NEWLINE) || (before == NEWLINE && p.concat_newlines)
+    let fine_after = (after == want && after != NEWLINE) || (after == NEWLINE && p.concat_newlines)
+    if fine_before && fine_after { return ON }
+    r.fix(f, i, "PaddingFound", if want == 0 { "Concat operator must not be surrounded by spaces" } else if want > 1 { "Concat operator must be surrounded by $want spaces" } else { "Concat operator must be surrounded by a single space" })
+    ON
+}
+
+const NEEDS_DOUBLE: [u8; 17] = ['0', '1', '2', '3', '4', '5', '6', '7', 'n', 'r', 'f', 't', 'v', 'x', 'b', 'e', 'u']
+
+pub fn double_quotes(f: File, i: i64, mut r: Report) -> i64 {
+    let b = std.bytes.Bytes.new()
+    let next = i
+    while next < f.n && f.k(next) == f.k(i) {
+        b.push_bytes(f.source(next))
+        next += 1
+    }
+    let text = b.view_of()
+    if text.len == 0 || text[0] != '"' || text[text.len - 1] != '"' { return next }
+    if f.k(i) == T_DOUBLE_QUOTED_STRING {
+        let code = bytes_with("<?php ")
+        code.push_bytes(text)
+        let raw = lex(code.view_of())
+        for t in raw {
+            if t.kind != T_VARIABLE { continue }
+            r.error(f, i, "ContainsVar", "Variable \"${text_of(code.view_of()[t.start.to_u64()..t.end.to_u64()])}\" not allowed in double quoted string; use concatenation instead")
+        }
+        return next
+    }
+    for n in 0..text.len {
+        if text[n] == '\'' { return next }
+        if text[n] == '\\' && n + 1 < text.len { for c in NEEDS_DOUBLE { if c == text[n + 1] { return next } } }
+    }
+    r.fix(f, i, "NotRequired", "String ${text_of(text).replace("\r", r"\r").replace("\n", r"\n")} does not require double quotes; use single quotes instead")
+    next
+}
+
+pub fn semicolon_spacing(f: File, i: i64, mut r: Report) -> i64 {
+    if i == 0 || !f.blank(i - 1) { return ON }
+    let prev = f.code_before(i - 2)
+    let in_for = false
+    let owner = f.paren_owner(f.inner_paren(i))
+    if f.nested(i) && owner >= 0 && f.k(owner) == T_FOR {
+        in_for = true
+        prev = f.prev_not(S_SPACE, i - 2, 0)
+    }
+    if f.k(prev) == T_SEMICOLON || (in_for && prev == f.paren_opener(owner)) || (prev >= 0 && f.scope_opener(prev) == prev) { return ON }
+    prev = std.num.max(prev, 0)
+    r.fix(f, i, "Incorrect", "Space found before semicolon; expected \"${f.string(prev)};\" but found \"${escaped("${f.join(prev, i - prev)};")}\"")
+    ON
+}
+
+const S_OPEN_TAGS: [u64; 4] = set_of([T_OPEN_TAG, T_OPEN_TAG_WITH_ECHO])
+
+pub fn embedded_php(f: File, i: i64, mut r: Report) -> i64 {
+    let close = f.next_kind(T_CLOSE_TAG, i, f.n)
+    if close < 0 || f.line(i) != f.line(close) { f.long_php(i, close, mut r) } else { f.inline_php(i, close, mut r) }
+    ON
+}
+
+priv fn empty_php(f: File, i: i64, mut r: Report) { r.fix(f, i, "Empty", "Empty embedded PHP tag found") }
+
+priv fn File.long_php(f: File, i: i64, close: i64, mut r: Report) {
+    if f.prev_in(S_OPEN_TAGS, i - 1, 0) < 0 { return }
+    let first = f.next_not(S_SPACE, i + 1, f.n)
+    if first < 0 { return }
+    let after: i64 = -1
+    if close >= 0 {
+        after = f.next_not(S_SPACE, close + 1, f.n)
+        if after < 0 { return }
+        if first == close { return empty_php(f, i, mut r) }
+    }
+    if f.line(first) == f.line(i) { r.fix(f, i, "ContentAfterOpen", "Opening PHP tag must be on a line by itself") }
+    else if f.scope_closer(first) != first {
+        if f.line(first) > f.line(i) + 1 {
+            let x = i + 1
+            while f.line(x) != f.line(i) + 1 { x += 1 }
+            r.fix(f, x, "SpacingBefore", "Blank line found at start of embedded PHP content")
+        }
+        let want = f.line_indent(i)
+        if f.column(first) - 1 != want { r.fix(f, first, "Indent", "First line of embedded PHP code must be indented $want spaces; ${f.column(first) - 1} found") }
+    }
+    let before = f.prev_not(S_SPACE, i - 1, 0)
+    if f.line(before) == f.line(i) && ((f.k(before) == T_INLINE_HTML && !f.is_blank(before)) || (f.k(before - 1) != T_INLINE_HTML && f.line(before - 1) == f.line(i))) {
+        r.fix(f, i, "ContentBeforeOpen", "Opening PHP tag must be on a line by itself")
+    } else {
+        let x = before - 1
+        while x > 0 {
+            if f.line(x) != f.line(i) && !f.is_blank(x) {
+                x = f.first_on_line(S_NONE, x, true)
+                break
+            }
+            x -= 1
+        }
+        let most = f.line_indent(std.num.max(x, 0)) + 4
+        if f.column(i) - 1 > most { r.fix(f, i, "OpenTagIndent", "Opening PHP tag indent incorrect; expected no more than $most spaces but found ${f.column(i) - 1}") }
+    }
+    if close < 0 { return }
+    let last = f.prev_not(S_SPACE, close - 1, i + 1)
+    if f.line(last) == f.line(close) { r.fix(f, close, "ContentBeforeEnd", "Closing PHP tag must be on a line by itself") }
+    else if after >= 0 && f.line(after) == f.line(close) { r.fix(f, close, "ContentAfterEnd", "Closing PHP tag must be on a line by itself") }
+    if f.next_in(S_OPEN_TAGS, close + 1, f.n) < 0 { return }
+    let code = f.prev_not(S_EMPTY_TOKENS, close - 1, i + 1)
+    if (code < 0 || f.scope_closer(code) != code) && f.line(last) < f.line(close) - 1 {
+        let x = close - 1
+        while f.line(x) != f.line(close) - 1 { x -= 1 }
+        r.fix(f, x, "SpacingAfter", "Blank line found at end of embedded PHP content")
+    }
+}
+
+priv fn File.inline_php(f: File, i: i64, close: i64, mut r: Report) {
+    if f.next_not(S_SPACE, i + 1, close) < 0 { return empty_php(f, i, mut r) }
+    let lead: i64 = if f.k(i) == T_OPEN_TAG && lower_text(f.text(i)).starts_with("<?php") { 1 } else { 0 }
+    if f.k(i + 1) == T_WHITESPACE { lead += f.length(i + 1) }
+    if lead != 1 { r.fix(f, i, "SpacingAfterOpen", "Expected 1 space after opening PHP tag; $lead found") }
+    let prev = f.prev_not(S_EMPTY_TOKENS, close - 1, i)
+    if prev != i {
+        if f.scope_opener(prev) != prev && f.scope_closer(prev) != prev && f.k(prev) != T_SEMICOLON {
+            r.fix(f, i, if f.k(i) == T_OPEN_TAG_WITH_ECHO { "ShortOpenEchoNoSemicolon" } else { "NoSemicolon" }, "Inline PHP statement must end with a semicolon")
+        } else if f.k(prev) == T_SEMICOLON {
+            let count: i64 = 1
+            for x in (i + 1)..prev { if f.k(x) == T_SEMICOLON { count += 1 } }
+            if count > 1 { r.error(f, i, "MultipleStatements", "Inline PHP statement must contain a single statement; $count found") }
+        }
+    }
+    let trail: i64 = 0
+    let k = f.k(close - 1)
+    if k == T_WHITESPACE { trail = f.length(close - 1) }
+    else if k == T_COMMENT || has(S_PHPCS_COMMENT_TOKENS, k) {
+        let t = f.text(close - 1)
+        if t.len > 0 && t[t.len - 1] == ' ' { trail = (t.len - rtrim(t).len).to_i64() }
+    }
+    if trail != 1 { r.fix(f, i, "SpacingBeforeClose", "Expected 1 space before closing PHP tag; $trail found") }
+}
+
+/// How far the line of token `i` is indented; for a line inside a comment, that of where it starts.
+priv fn File.line_indent(f: File, i: i64) -> i64 {
+    let x = i
+    while x > 0 && f.column(x) != 1 { x -= 1 }
+    while x > 0 && f.k(x) == T_COMMENT && f.indent(x) > 0 {
+        x -= 1
+        while x > 0 && f.column(x) != 1 { x -= 1 }
+    }
+    match f.k(x) {
+        T_WHITESPACE => f.column(x + 1) - 1,
+        T_INLINE_HTML | T_END_HEREDOC | T_END_NOWDOC => f.indent(x),
+        T_DOC_COMMENT_WHITESPACE => f.indent(x) - 1,
+        _ => 0,
+    }
+}

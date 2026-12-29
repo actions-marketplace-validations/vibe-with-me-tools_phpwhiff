@@ -1,0 +1,1265 @@
+{
+"PSR12.Properties.ConstantVisibility": [
+"T_CONST"
+],
+"PSR12.Functions.NullableTypeDeclaration": [
+"T_NULLABLE"
+],
+"PSR12.Functions.ReturnTypeDeclaration": [
+"T_FUNCTION",
+"T_CLOSURE",
+"T_FN"
+],
+"PSR12.Operators.OperatorSpacing": [
+"T_IS_EQUAL",
+"T_IS_IDENTICAL",
+"T_IS_NOT_EQUAL",
+"T_IS_NOT_IDENTICAL",
+"T_LESS_THAN",
+"T_GREATER_THAN",
+"T_IS_SMALLER_OR_EQUAL",
+"T_IS_GREATER_OR_EQUAL",
+"T_SPACESHIP",
+"T_COALESCE",
+"T_MINUS",
+"T_PLUS",
+"T_MULTIPLY",
+"T_DIVIDE",
+"T_MODULUS",
+"T_POW",
+"T_BITWISE_AND",
+"T_BITWISE_OR",
+"T_BITWISE_XOR",
+"T_SL",
+"T_SR",
+"T_EQUAL",
+"T_AND_EQUAL",
+"T_OR_EQUAL",
+"T_CONCAT_EQUAL",
+"T_DIV_EQUAL",
+"T_MINUS_EQUAL",
+"T_POW_EQUAL",
+"T_MOD_EQUAL",
+"T_MUL_EQUAL",
+"T_PLUS_EQUAL",
+"T_XOR_EQUAL",
+"T_DOUBLE_ARROW",
+"T_SL_EQUAL",
+"T_SR_EQUAL",
+"T_COALESCE_EQUAL",
+"T_ZSR_EQUAL",
+"T_BOOLEAN_AND",
+"T_BOOLEAN_OR",
+"T_LOGICAL_AND",
+"T_LOGICAL_OR",
+"T_LOGICAL_XOR",
+"T_INLINE_THEN",
+"T_INLINE_ELSE",
+"T_STRING_CONCAT",
+"T_INSTANCEOF",
+"T_DECLARE"
+],
+"PSR12.Files.ImportStatement": [
+"T_USE"
+],
+"PSR12.Files.DeclareStatement": [
+"T_DECLARE"
+],
+"PSR12.Files.OpenTag": [
+"T_OPEN_TAG"
+],
+"PSR12.Files.FileHeader": [
+"T_OPEN_TAG"
+],
+"PSR12.ControlStructures.BooleanOperatorPlacement": [
+"T_IF",
+"T_WHILE",
+"T_SWITCH",
+"T_ELSEIF",
+"T_MATCH"
+],
+"PSR12.ControlStructures.ControlStructureSpacing": [
+"T_IF",
+"T_WHILE",
+"T_SWITCH",
+"T_ELSEIF",
+"T_MATCH",
+"T_FOREACH",
+"T_FOR",
+"T_CATCH"
+],
+"PSR12.Keywords.ShortFormTypeKeywords": [
+"T_BOOL_CAST",
+"T_INT_CAST"
+],
+"PSR12.Classes.ClassInstantiation": [
+"T_NEW"
+],
+"PSR12.Classes.ClosingBrace": [
+"T_FUNCTION",
+"T_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM"
+],
+"PSR12.Classes.AnonClassDeclaration": [
+"T_ANON_CLASS"
+],
+"PSR12.Classes.OpeningBraceSpace": [
+"T_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM",
+"T_ANON_CLASS"
+],
+"PSR12.Namespaces.CompoundNamespaceDepth": [
+"T_OPEN_USE_GROUP"
+],
+"PSR12.Traits.UseDeclaration": [
+"T_USE"
+],
+"PSR1.Files.SideEffects": [
+"T_OPEN_TAG"
+],
+"PSR1.Classes.ClassDeclaration": [
+"T_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM"
+],
+"PSR1.Methods.CamelCapsMethodName": [
+"T_FUNCTION"
+],
+"Generic.PHP.DisallowAlternativePHPTags": [
+"T_OPEN_TAG",
+"T_OPEN_TAG_WITH_ECHO",
+"T_INLINE_HTML"
+],
+"Generic.PHP.DisallowShortOpenTag": [
+"T_OPEN_TAG",
+"T_OPEN_TAG_WITH_ECHO",
+"T_INLINE_HTML"
+],
+"Generic.Files.ByteOrderMark": [
+"T_INLINE_HTML"
+],
+"Squiz.Classes.ValidClassName": [
+"T_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM"
+],
+"Generic.NamingConventions.UpperCaseConstantName": [
+"T_CONST",
+"T_STRING"
+],
+"Generic.Files.LineEndings": [
+"T_OPEN_TAG",
+"T_OPEN_TAG_WITH_ECHO"
+],
+"PSR2.Files.EndFileNewline": [
+"T_OPEN_TAG",
+"T_OPEN_TAG_WITH_ECHO"
+],
+"PSR2.Files.ClosingTag": [
+"T_OPEN_TAG"
+],
+"Generic.Files.LineLength": [
+"T_OPEN_TAG"
+],
+"Squiz.WhiteSpace.SuperfluousWhitespace": [
+"T_CLOSURE",
+"T_OPEN_TAG",
+"T_OPEN_TAG_WITH_ECHO",
+"T_CLOSE_TAG",
+"T_WHITESPACE",
+"T_COMMENT",
+"T_DOC_COMMENT_WHITESPACE"
+],
+"Generic.Formatting.DisallowMultipleStatements": [
+"T_SEMICOLON"
+],
+"Generic.WhiteSpace.ScopeIndent": [
+"T_OPEN_TAG"
+],
+"Generic.WhiteSpace.DisallowTabIndent": [
+"T_OPEN_TAG",
+"T_OPEN_TAG_WITH_ECHO"
+],
+"Generic.PHP.LowerCaseKeyword": [
+"T_CONST",
+"T_FUNCTION",
+"T_CLOSURE",
+"T_FN",
+"T_LOGICAL_AND",
+"T_LOGICAL_OR",
+"T_LOGICAL_XOR",
+"T_INSTANCEOF",
+"T_DECLARE",
+"T_USE",
+"T_IF",
+"T_WHILE",
+"T_SWITCH",
+"T_ELSEIF",
+"T_MATCH",
+"T_FOREACH",
+"T_FOR",
+"T_CATCH",
+"T_NEW",
+"T_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM",
+"T_ANON_CLASS",
+"T_ABSTRACT",
+"T_ARRAY",
+"T_AS",
+"T_BREAK",
+"T_CALLABLE",
+"T_CASE",
+"T_CLONE",
+"T_CONTINUE",
+"T_DEFAULT",
+"T_DO",
+"T_ECHO",
+"T_ELSE",
+"T_EMPTY",
+"T_ENDDECLARE",
+"T_ENDFOR",
+"T_ENDFOREACH",
+"T_ENDIF",
+"T_ENDSWITCH",
+"T_ENDWHILE",
+"T_EVAL",
+"T_EXIT",
+"T_EXTENDS",
+"T_FINAL",
+"T_FINALLY",
+"T_GLOBAL",
+"T_GOTO",
+"T_IMPLEMENTS",
+"T_INCLUDE",
+"T_INCLUDE_ONCE",
+"T_INSTEADOF",
+"T_ISSET",
+"T_LIST",
+"T_NAMESPACE",
+"T_PRINT",
+"T_PRIVATE",
+"T_PROTECTED",
+"T_PUBLIC",
+"T_READONLY",
+"T_REQUIRE",
+"T_REQUIRE_ONCE",
+"T_RETURN",
+"T_STATIC",
+"T_THROW",
+"T_TRY",
+"T_UNSET",
+"T_VAR",
+"T_YIELD",
+"T_YIELD_FROM",
+"T_ENUM_CASE",
+"T_MATCH_DEFAULT",
+"T_PARENT",
+"T_SELF",
+"T_PUBLIC_SET",
+"T_PROTECTED_SET",
+"T_PRIVATE_SET"
+],
+"Generic.PHP.LowerCaseConstant": [
+"T_CONST",
+"T_FUNCTION",
+"T_CLOSURE",
+"T_FN",
+"T_ABSTRACT",
+"T_FINAL",
+"T_PRIVATE",
+"T_PROTECTED",
+"T_PUBLIC",
+"T_READONLY",
+"T_STATIC",
+"T_VAR",
+"T_PUBLIC_SET",
+"T_PROTECTED_SET",
+"T_PRIVATE_SET",
+"T_TRUE",
+"T_FALSE",
+"T_NULL"
+],
+"Generic.PHP.LowerCaseType": [
+"T_FUNCTION",
+"T_CLOSURE",
+"T_FN",
+"T_BOOL_CAST",
+"T_INT_CAST",
+"T_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM",
+"T_ANON_CLASS",
+"T_STRING_CAST",
+"T_DOUBLE_CAST",
+"T_ARRAY_CAST",
+"T_OBJECT_CAST",
+"T_UNSET_CAST",
+"T_BINARY_CAST"
+],
+"PSR2.Classes.ClassDeclaration": [
+"T_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM"
+],
+"PSR2.Classes.PropertyDeclaration": [
+"T_VARIABLE",
+"T_DOUBLE_QUOTED_STRING",
+"T_HEREDOC"
+],
+"Squiz.Scope.MethodScope": [
+"T_FUNCTION"
+],
+"Squiz.WhiteSpace.ScopeKeywordSpacing": [
+"T_ABSTRACT",
+"T_FINAL",
+"T_PRIVATE",
+"T_PROTECTED",
+"T_PUBLIC",
+"T_READONLY",
+"T_STATIC",
+"T_PUBLIC_SET",
+"T_PROTECTED_SET",
+"T_PRIVATE_SET"
+],
+"PSR2.Methods.MethodDeclaration": [
+"T_FUNCTION"
+],
+"PSR2.Methods.FunctionClosingBrace": [
+"T_FUNCTION",
+"T_CLOSURE"
+],
+"Squiz.Functions.FunctionDeclaration": [
+"T_FUNCTION"
+],
+"Squiz.Functions.LowercaseFunctionKeywords": [
+"T_FUNCTION",
+"T_CLOSURE",
+"T_FN",
+"T_ABSTRACT",
+"T_FINAL",
+"T_PRIVATE",
+"T_PROTECTED",
+"T_PUBLIC",
+"T_STATIC"
+],
+"Squiz.Functions.FunctionDeclarationArgumentSpacing": [
+"T_FUNCTION",
+"T_CLOSURE",
+"T_FN"
+],
+"PEAR.Functions.ValidDefaultValue": [
+"T_FUNCTION",
+"T_CLOSURE",
+"T_FN"
+],
+"Squiz.Functions.MultiLineFunctionDeclaration": [
+"T_FUNCTION",
+"T_CLOSURE"
+],
+"Generic.Functions.FunctionCallArgumentSpacing": [
+"T_STRING",
+"T_ISSET",
+"T_STATIC",
+"T_UNSET",
+"T_PARENT",
+"T_SELF",
+"T_VARIABLE",
+"T_CLOSE_CURLY_BRACKET",
+"T_CLOSE_PARENTHESIS"
+],
+"PSR2.Methods.FunctionCallSignature": [
+"T_STRING",
+"T_EMPTY",
+"T_EVAL",
+"T_EXIT",
+"T_INCLUDE",
+"T_INCLUDE_ONCE",
+"T_ISSET",
+"T_REQUIRE",
+"T_REQUIRE_ONCE",
+"T_STATIC",
+"T_UNSET",
+"T_PARENT",
+"T_SELF",
+"T_VARIABLE",
+"T_CLOSE_CURLY_BRACKET",
+"T_CLOSE_PARENTHESIS",
+"T_CLOSE_SQUARE_BRACKET"
+],
+"Squiz.ControlStructures.ControlSignature": [
+"T_IF",
+"T_WHILE",
+"T_SWITCH",
+"T_ELSEIF",
+"T_MATCH",
+"T_FOREACH",
+"T_FOR",
+"T_CATCH",
+"T_DO",
+"T_ELSE",
+"T_FINALLY",
+"T_TRY"
+],
+"Squiz.WhiteSpace.ControlStructureSpacing": [
+"T_IF",
+"T_WHILE",
+"T_SWITCH",
+"T_ELSEIF",
+"T_MATCH",
+"T_FOREACH",
+"T_FOR",
+"T_CATCH",
+"T_DO",
+"T_ELSE",
+"T_FINALLY",
+"T_TRY"
+],
+"Squiz.WhiteSpace.ScopeClosingBrace": [
+"T_FUNCTION",
+"T_CLOSURE",
+"T_DECLARE",
+"T_USE",
+"T_IF",
+"T_WHILE",
+"T_SWITCH",
+"T_ELSEIF",
+"T_MATCH",
+"T_FOREACH",
+"T_FOR",
+"T_CATCH",
+"T_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM",
+"T_ANON_CLASS",
+"T_CASE",
+"T_DEFAULT",
+"T_DO",
+"T_ELSE",
+"T_FINALLY",
+"T_NAMESPACE",
+"T_TRY",
+"T_PROPERTY",
+"T_OBJECT"
+],
+"Squiz.ControlStructures.ForEachLoopDeclaration": [
+"T_FOREACH"
+],
+"Squiz.ControlStructures.ForLoopDeclaration": [
+"T_FOR"
+],
+"Squiz.ControlStructures.LowercaseDeclaration": [
+"T_IF",
+"T_WHILE",
+"T_SWITCH",
+"T_ELSEIF",
+"T_MATCH",
+"T_FOREACH",
+"T_FOR",
+"T_CATCH",
+"T_DO",
+"T_ELSE",
+"T_TRY"
+],
+"Generic.ControlStructures.InlineControlStructure": [
+"T_IF",
+"T_WHILE",
+"T_ELSEIF",
+"T_FOREACH",
+"T_FOR",
+"T_DO",
+"T_ELSE"
+],
+"PSR2.ControlStructures.ElseIfDeclaration": [
+"T_ELSEIF",
+"T_ELSE"
+],
+"PSR2.ControlStructures.SwitchDeclaration": [
+"T_SWITCH"
+],
+"Generic.WhiteSpace.IncrementDecrementSpacing": [
+"T_DEC",
+"T_INC"
+],
+"Squiz.WhiteSpace.CastSpacing": [
+"T_BOOL_CAST",
+"T_INT_CAST",
+"T_STRING_CAST",
+"T_DOUBLE_CAST",
+"T_ARRAY_CAST",
+"T_OBJECT_CAST",
+"T_UNSET_CAST",
+"T_BINARY_CAST"
+],
+"PSR2.ControlStructures.ControlStructureSpacing": [
+"T_IF",
+"T_WHILE",
+"T_FOREACH",
+"T_FOR",
+"T_SWITCH",
+"T_ELSEIF",
+"T_CATCH",
+"T_MATCH"
+],
+"PSR2.Namespaces.NamespaceDeclaration": [
+"T_NAMESPACE"
+],
+"PSR2.Namespaces.UseDeclaration": [
+"T_USE"
+],
+"WordPress.WhiteSpace.OperatorSpacing": [
+"T_IS_EQUAL",
+"T_IS_IDENTICAL",
+"T_IS_NOT_EQUAL",
+"T_IS_NOT_IDENTICAL",
+"T_LESS_THAN",
+"T_GREATER_THAN",
+"T_IS_SMALLER_OR_EQUAL",
+"T_IS_GREATER_OR_EQUAL",
+"T_SPACESHIP",
+"T_COALESCE",
+"T_MINUS",
+"T_PLUS",
+"T_MULTIPLY",
+"T_DIVIDE",
+"T_MODULUS",
+"T_POW",
+"T_BITWISE_AND",
+"T_BITWISE_OR",
+"T_BITWISE_XOR",
+"T_SL",
+"T_SR",
+"T_EQUAL",
+"T_AND_EQUAL",
+"T_OR_EQUAL",
+"T_CONCAT_EQUAL",
+"T_DIV_EQUAL",
+"T_MINUS_EQUAL",
+"T_POW_EQUAL",
+"T_MOD_EQUAL",
+"T_MUL_EQUAL",
+"T_PLUS_EQUAL",
+"T_XOR_EQUAL",
+"T_DOUBLE_ARROW",
+"T_SL_EQUAL",
+"T_SR_EQUAL",
+"T_COALESCE_EQUAL",
+"T_ZSR_EQUAL",
+"T_INLINE_THEN",
+"T_INLINE_ELSE",
+"T_INSTANCEOF",
+"T_DECLARE",
+"T_BOOLEAN_NOT",
+"T_BOOLEAN_AND",
+"T_BOOLEAN_OR",
+"T_LOGICAL_AND",
+"T_LOGICAL_OR",
+"T_LOGICAL_XOR"
+],
+"WordPress.WhiteSpace.ObjectOperatorSpacing": [
+"T_OBJECT_OPERATOR",
+"T_DOUBLE_COLON",
+"T_NULLSAFE_OBJECT_OPERATOR"
+],
+"WordPress.WhiteSpace.CastStructureSpacing": [
+"T_INT_CAST",
+"T_STRING_CAST",
+"T_DOUBLE_CAST",
+"T_ARRAY_CAST",
+"T_BOOL_CAST",
+"T_OBJECT_CAST",
+"T_UNSET_CAST",
+"T_BINARY_CAST"
+],
+"WordPress.WhiteSpace.ControlStructureSpacing": [
+"T_IF",
+"T_WHILE",
+"T_FOREACH",
+"T_FOR",
+"T_SWITCH",
+"T_DO",
+"T_ELSE",
+"T_ELSEIF",
+"T_TRY",
+"T_CATCH",
+"T_FINALLY",
+"T_MATCH"
+],
+"WordPress.Security.EscapeOutput": [
+"T_STRING",
+"T_EXIT",
+"T_PRINT",
+"T_THROW",
+"T_ECHO",
+"T_OPEN_TAG_WITH_ECHO"
+],
+"WordPress.Security.PluginMenuSlug": [
+"T_STRING"
+],
+"WordPress.Security.ValidatedSanitizedInput": [
+"T_VARIABLE",
+"T_DOUBLE_QUOTED_STRING",
+"T_HEREDOC"
+],
+"WordPress.Security.SafeRedirect": [
+"T_STRING"
+],
+"WordPress.Security.NonceVerification": [
+"T_VARIABLE",
+"T_LIST",
+"T_OPEN_SHORT_ARRAY"
+],
+"WordPress.Arrays.ArrayKeySpacingRestrictions": [
+"T_OPEN_SQUARE_BRACKET"
+],
+"WordPress.Arrays.ArrayIndentation": [
+"T_OPEN_SHORT_ARRAY",
+"T_ARRAY"
+],
+"WordPress.Arrays.ArrayDeclarationSpacing": [
+"T_OPEN_SHORT_ARRAY",
+"T_ARRAY"
+],
+"WordPress.Arrays.MultipleStatementAlignment": [
+"T_OPEN_SHORT_ARRAY",
+"T_ARRAY"
+],
+"WordPress.Utils.I18nTextDomainFixer": [
+"T_STRING",
+"T_DOC_COMMENT_OPEN_TAG",
+"T_COMMENT"
+],
+"WordPress.WP.DiscouragedFunctions": [
+"T_STRING"
+],
+"WordPress.WP.GetMetaSingle": [
+"T_STRING"
+],
+"WordPress.WP.Capabilities": [
+"T_STRING"
+],
+"WordPress.WP.ClassNameCase": [
+"T_DOUBLE_COLON",
+"T_NEW",
+"T_EXTENDS",
+"T_IMPLEMENTS"
+],
+"WordPress.WP.CapitalPDangit": [
+"T_DOUBLE_QUOTED_STRING",
+"T_HEREDOC",
+"T_LIST",
+"T_OPEN_SHORT_ARRAY",
+"T_OPEN_SQUARE_BRACKET",
+"T_ARRAY",
+"T_COMMENT",
+"T_CONSTANT_ENCAPSED_STRING",
+"T_INLINE_HTML",
+"T_NOWDOC",
+"T_DOC_COMMENT",
+"T_DOC_COMMENT_STRING",
+"T_CLASS",
+"T_ANON_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM",
+"T_NAMESPACE",
+"T_CLOSE_SHORT_ARRAY"
+],
+"WordPress.WP.DeprecatedParameters": [
+"T_STRING"
+],
+"WordPress.WP.DiscouragedConstants": [
+"T_STRING"
+],
+"WordPress.WP.EnqueuedResources": [
+"T_DOUBLE_QUOTED_STRING",
+"T_CONSTANT_ENCAPSED_STRING",
+"T_INLINE_HTML",
+"T_START_HEREDOC",
+"T_START_NOWDOC"
+],
+"WordPress.WP.DeprecatedFunctions": [
+"T_STRING"
+],
+"WordPress.WP.EnqueuedResourceParameters": [
+"T_STRING"
+],
+"WordPress.WP.DeprecatedClasses": [
+"T_DOUBLE_COLON",
+"T_NEW",
+"T_EXTENDS",
+"T_IMPLEMENTS"
+],
+"WordPress.WP.AlternativeFunctions": [
+"T_STRING"
+],
+"WordPress.WP.DeprecatedParameterValues": [
+"T_STRING"
+],
+"WordPress.WP.PostsPerPage": [
+"T_DOUBLE_ARROW",
+"T_DOUBLE_QUOTED_STRING",
+"T_CONSTANT_ENCAPSED_STRING",
+"T_CLOSE_SQUARE_BRACKET"
+],
+"WordPress.WP.GlobalVariablesOverride": [
+"T_VARIABLE",
+"T_LIST",
+"T_OPEN_SHORT_ARRAY",
+"T_CLASS",
+"T_ANON_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM",
+"T_GLOBAL"
+],
+"WordPress.WP.CronInterval": [
+"T_DOUBLE_QUOTED_STRING",
+"T_CONSTANT_ENCAPSED_STRING"
+],
+"WordPress.WP.I18n": [
+"T_STRING"
+],
+"WordPress.DateTime.CurrentTimeTimestamp": [
+"T_STRING"
+],
+"WordPress.DateTime.RestrictedFunctions": [
+"T_STRING"
+],
+"WordPress.Files.FileName": [
+"T_OPEN_TAG_WITH_ECHO",
+"T_OPEN_TAG"
+],
+"WordPress.DB.PreparedSQL": [
+"T_STRING",
+"T_VARIABLE"
+],
+"WordPress.DB.RestrictedClasses": [
+"T_DOUBLE_COLON",
+"T_NEW",
+"T_EXTENDS",
+"T_IMPLEMENTS"
+],
+"WordPress.DB.DirectDatabaseQuery": [
+"T_VARIABLE"
+],
+"WordPress.DB.PreparedSQLPlaceholders": [
+"T_STRING",
+"T_VARIABLE"
+],
+"WordPress.DB.SlowDBQuery": [
+"T_DOUBLE_ARROW",
+"T_DOUBLE_QUOTED_STRING",
+"T_CONSTANT_ENCAPSED_STRING",
+"T_CLOSE_SQUARE_BRACKET"
+],
+"WordPress.DB.RestrictedFunctions": [
+"T_STRING"
+],
+"WordPress.PHP.NoSilencedErrors": [
+"T_ASPERAND"
+],
+"WordPress.PHP.StrictInArray": [
+"T_STRING"
+],
+"WordPress.PHP.DevelopmentFunctions": [
+"T_STRING"
+],
+"WordPress.PHP.YodaConditions": [
+"T_IS_EQUAL",
+"T_IS_IDENTICAL",
+"T_IS_NOT_EQUAL",
+"T_IS_NOT_IDENTICAL"
+],
+"WordPress.PHP.TypeCasts": [
+"T_DOUBLE_CAST",
+"T_UNSET_CAST",
+"T_BINARY_CAST"
+],
+"WordPress.PHP.PregQuoteDelimiter": [
+"T_STRING"
+],
+"WordPress.PHP.DiscouragedPHPFunctions": [
+"T_STRING"
+],
+"WordPress.PHP.IniSet": [
+"T_STRING"
+],
+"WordPress.PHP.RestrictedPHPFunctions": [
+"T_STRING"
+],
+"WordPress.PHP.DontExtract": [
+"T_STRING"
+],
+"WordPress.NamingConventions.ValidFunctionName": [
+"T_FUNCTION"
+],
+"WordPress.NamingConventions.ValidHookName": [
+"T_STRING"
+],
+"WordPress.NamingConventions.ValidVariableName": [
+"T_VARIABLE",
+"T_DOUBLE_QUOTED_STRING",
+"T_HEREDOC"
+],
+"WordPress.NamingConventions.ValidPostTypeSlug": [
+"T_STRING"
+],
+"WordPress.NamingConventions.PrefixAllGlobals": [
+"T_STRING",
+"T_VARIABLE",
+"T_LIST",
+"T_OPEN_SHORT_ARRAY",
+"T_CLASS",
+"T_ANON_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM",
+"T_NAMESPACE",
+"T_FUNCTION",
+"T_CONST",
+"T_DOLLAR",
+"T_FN_ARROW"
+],
+"WordPress.CodeAnalysis.EscapedNotTranslated": [
+"T_STRING"
+],
+"WordPress.CodeAnalysis.AssignmentInTernaryCondition": [
+"T_INLINE_THEN"
+],
+"Squiz.Commenting.VariableComment": [
+"T_VARIABLE",
+"T_DOUBLE_QUOTED_STRING",
+"T_HEREDOC"
+],
+"Squiz.Commenting.FunctionCommentThrowTag": [
+"T_FUNCTION"
+],
+"Squiz.Commenting.BlockComment": [
+"T_DOC_COMMENT_OPEN_TAG",
+"T_COMMENT"
+],
+"Squiz.Commenting.InlineComment": [
+"T_DOC_COMMENT_OPEN_TAG",
+"T_COMMENT"
+],
+"Squiz.Commenting.EmptyCatchComment": [
+"T_CATCH"
+],
+"Squiz.Commenting.FunctionComment": [
+"T_FUNCTION"
+],
+"Squiz.Commenting.ClosingDeclarationComment": [
+"T_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM",
+"T_FUNCTION"
+],
+"Squiz.Commenting.FileComment": [
+"T_OPEN_TAG"
+],
+"Squiz.Commenting.DocCommentAlignment": [
+"T_DOC_COMMENT_OPEN_TAG"
+],
+"Squiz.Commenting.ClassComment": [
+"T_CLASS"
+],
+"Generic.Commenting.DocComment": [
+"T_DOC_COMMENT_OPEN_TAG"
+],
+"Squiz.PHP.EmbeddedPhp": [
+"T_OPEN_TAG_WITH_ECHO",
+"T_OPEN_TAG"
+],
+"Squiz.Strings.DoubleQuoteUsage": [
+"T_DOUBLE_QUOTED_STRING",
+"T_CONSTANT_ENCAPSED_STRING"
+],
+"PEAR.Files.IncludingFile": [
+"T_INCLUDE_ONCE",
+"T_REQUIRE_ONCE",
+"T_REQUIRE",
+"T_INCLUDE"
+],
+"Generic.WhiteSpace.LanguageConstructSpacing": [
+"T_PRINT",
+"T_THROW",
+"T_ECHO",
+"T_NEW",
+"T_NAMESPACE",
+"T_INCLUDE_ONCE",
+"T_REQUIRE_ONCE",
+"T_REQUIRE",
+"T_INCLUDE",
+"T_RETURN",
+"T_YIELD",
+"T_YIELD_FROM",
+"T_USE",
+"T_GOTO"
+],
+"Universal.NamingConventions.NoReservedKeywordParameterNames": [
+"T_FUNCTION",
+"T_CLOSURE",
+"T_FN"
+],
+"PEAR.NamingConventions.ValidClassName": [
+"T_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM"
+],
+"Universal.WhiteSpace.CommaSpacing": [
+"T_COMMA"
+],
+"Squiz.Strings.ConcatenationSpacing": [
+"T_STRING_CONCAT"
+],
+"Generic.Functions.OpeningFunctionBraceKernighanRitchie": [
+"T_FUNCTION",
+"T_CLOSURE"
+],
+"PEAR.Functions.FunctionCallSignature": [
+"T_STRING",
+"T_EXIT",
+"T_VARIABLE",
+"T_CLOSE_SQUARE_BRACKET",
+"T_INCLUDE_ONCE",
+"T_REQUIRE_ONCE",
+"T_REQUIRE",
+"T_INCLUDE",
+"T_EVAL",
+"T_ISSET",
+"T_UNSET",
+"T_EMPTY",
+"T_SELF",
+"T_PARENT",
+"T_STATIC",
+"T_CLOSE_CURLY_BRACKET",
+"T_CLOSE_PARENTHESIS"
+],
+"Generic.Formatting.SpaceAfterCast": [
+"T_INT_CAST",
+"T_STRING_CAST",
+"T_DOUBLE_CAST",
+"T_ARRAY_CAST",
+"T_BOOL_CAST",
+"T_OBJECT_CAST",
+"T_UNSET_CAST",
+"T_BINARY_CAST"
+],
+"Generic.WhiteSpace.ArbitraryParenthesesSpacing": [
+"T_CLOSE_PARENTHESIS",
+"T_OPEN_PARENTHESIS"
+],
+"Generic.WhiteSpace.DisallowSpaceIndent": [
+"T_OPEN_TAG_WITH_ECHO",
+"T_OPEN_TAG"
+],
+"Universal.WhiteSpace.PrecisionAlignment": [
+"T_OPEN_TAG_WITH_ECHO",
+"T_OPEN_TAG"
+],
+"NormalizedArrays.Arrays.ArrayBraceSpacing": [
+"T_OPEN_SHORT_ARRAY",
+"T_ARRAY"
+],
+"NormalizedArrays.Arrays.CommaAfterLast": [
+"T_OPEN_SHORT_ARRAY",
+"T_ARRAY"
+],
+"Universal.WhiteSpace.DisallowInlineTabs": [
+"T_OPEN_TAG_WITH_ECHO",
+"T_OPEN_TAG"
+],
+"Generic.Formatting.MultipleStatementAlignment": [
+"T_EQUAL",
+"T_AND_EQUAL",
+"T_OR_EQUAL",
+"T_CONCAT_EQUAL",
+"T_DIV_EQUAL",
+"T_MINUS_EQUAL",
+"T_POW_EQUAL",
+"T_MOD_EQUAL",
+"T_MUL_EQUAL",
+"T_PLUS_EQUAL",
+"T_XOR_EQUAL",
+"T_SL_EQUAL",
+"T_SR_EQUAL",
+"T_COALESCE_EQUAL",
+"T_ZSR_EQUAL"
+],
+"Universal.Arrays.DisallowShortArraySyntax": [
+"T_OPEN_SHORT_ARRAY",
+"T_ARRAY"
+],
+"Universal.Operators.TypeSeparatorSpacing": [
+"T_TYPE_UNION",
+"T_TYPE_INTERSECTION",
+"T_TYPE_OPEN_PARENTHESIS",
+"T_TYPE_CLOSE_PARENTHESIS"
+],
+"Universal.Constants.UppercaseMagicConstants": [
+"T_CLASS_C",
+"T_DIR",
+"T_FILE",
+"T_FUNC_C",
+"T_LINE",
+"T_METHOD_C",
+"T_NS_C",
+"T_TRAIT_C"
+],
+"Universal.Constants.LowercaseClassResolutionKeyword": [
+"T_STRING"
+],
+"Generic.WhiteSpace.SpreadOperatorSpacingAfter": [
+"T_ELLIPSIS"
+],
+"Universal.Namespaces.OneDeclarationPerFile": [
+"T_NAMESPACE"
+],
+"Universal.Namespaces.DisallowCurlyBraceSyntax": [
+"T_NAMESPACE"
+],
+"Universal.Namespaces.DisallowDeclarationWithoutName": [
+"T_NAMESPACE"
+],
+"Universal.UseStatements.NoUselessAliases": [
+"T_USE"
+],
+"Universal.UseStatements.KeywordSpacing": [
+"T_USE"
+],
+"Universal.UseStatements.NoLeadingBackslash": [
+"T_USE"
+],
+"Universal.UseStatements.LowercaseFunctionConst": [
+"T_USE"
+],
+"Universal.UseStatements.DisallowMixedGroupUse": [
+"T_USE"
+],
+"Generic.Files.OneObjectStructurePerFile": [
+"T_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM"
+],
+"Universal.Classes.ModifierKeywordOrder": [
+"T_CLASS"
+],
+"Universal.Constants.ModifierKeywordOrder": [
+"T_CONST"
+],
+"Universal.Classes.RequireAnonClassParentheses": [
+"T_ANON_CLASS"
+],
+"Universal.WhiteSpace.AnonClassKeywordSpacing": [
+"T_ANON_CLASS"
+],
+"Universal.Operators.DisallowShortTernary": [
+"T_INLINE_THEN"
+],
+"Universal.Operators.DisallowStandalonePostIncrementDecrement": [
+"T_DEC",
+"T_INC"
+],
+"Squiz.PHP.DisallowMultipleAssignments": [
+"T_EQUAL"
+],
+"Universal.Operators.StrictComparisons": [
+"T_IS_EQUAL",
+"T_IS_IDENTICAL",
+"T_IS_NOT_EQUAL",
+"T_IS_NOT_IDENTICAL"
+],
+"Generic.CodeAnalysis.AssignmentInCondition": [
+"T_IF",
+"T_WHILE",
+"T_FOR",
+"T_SWITCH",
+"T_ELSEIF",
+"T_MATCH",
+"T_CASE"
+],
+"Generic.PHP.DiscourageGoto": [
+"T_GOTO",
+"T_GOTO_LABEL"
+],
+"Squiz.PHP.Eval": [
+"T_EVAL"
+],
+"Generic.PHP.BacktickOperator": [
+"T_BACKTICK"
+],
+"Universal.PHP.LowercasePHPTag": [
+"T_OPEN_TAG"
+],
+"Squiz.WhiteSpace.SemicolonSpacing": [
+"T_SEMICOLON"
+],
+"Generic.CodeAnalysis.EmptyPHPStatement": [
+"T_CLOSE_TAG",
+"T_SEMICOLON"
+],
+"Generic.Classes.OpeningBraceSameLine": [
+"T_CLASS",
+"T_INTERFACE",
+"T_TRAIT",
+"T_ENUM"
+],
+"Squiz.Classes.SelfMemberReference": [
+"T_DOUBLE_COLON"
+],
+"Generic.VersionControl.GitMergeConflict": [
+"T_OPEN_TAG_WITH_ECHO",
+"T_OPEN_TAG"
+],
+"Modernize.FunctionCalls.Dirname": [
+"T_STRING",
+"T_NAME_FULLY_QUALIFIED"
+],
+"Generic.PHP.DeprecatedFunctions": [
+"T_STRING"
+],
+"Generic.PHP.ForbiddenFunctions": [
+"T_STRING"
+],
+"Generic.CodeAnalysis.EmptyStatement": [
+"T_IF",
+"T_WHILE",
+"T_FOREACH",
+"T_FOR",
+"T_SWITCH",
+"T_DO",
+"T_ELSE",
+"T_ELSEIF",
+"T_TRY",
+"T_CATCH",
+"T_FINALLY",
+"T_MATCH"
+],
+"Generic.CodeAnalysis.ForLoopShouldBeWhileLoop": [
+"T_FOR"
+],
+"Generic.CodeAnalysis.ForLoopWithTestFunctionCall": [
+"T_FOR"
+],
+"Generic.CodeAnalysis.JumbledIncrementer": [
+"T_FOR"
+],
+"Generic.CodeAnalysis.UnconditionalIfStatement": [
+"T_IF",
+"T_ELSEIF"
+],
+"Generic.CodeAnalysis.UnnecessaryFinalModifier": [
+"T_CLASS"
+],
+"Generic.CodeAnalysis.UselessOverridingMethod": [
+"T_FUNCTION"
+],
+"Generic.Classes.DuplicateClassName": [
+"T_OPEN_TAG"
+],
+"Generic.Strings.UnnecessaryStringConcat": [
+"T_PLUS",
+"T_STRING_CONCAT"
+],
+"Generic.Strings.UnnecessaryHeredoc": [
+"T_START_HEREDOC"
+],
+"Generic.WhiteSpace.HereNowdocIdentifierSpacing": [
+"T_START_HEREDOC",
+"T_START_NOWDOC"
+],
+"Squiz.PHP.NonExecutableCode": [
+"T_EXIT",
+"T_THROW",
+"T_RETURN",
+"T_GOTO",
+"T_BREAK",
+"T_CONTINUE"
+],
+"Squiz.Operators.IncrementDecrementUsage": [
+"T_EQUAL",
+"T_MINUS_EQUAL",
+"T_PLUS_EQUAL",
+"T_DEC",
+"T_INC"
+],
+"Squiz.Operators.ValidLogicalOperators": [
+"T_LOGICAL_AND",
+"T_LOGICAL_OR"
+],
+"Squiz.Functions.FunctionDuplicateArgument": [
+"T_FUNCTION"
+],
+"Squiz.PHP.DisallowSizeFunctionsInLoops": [
+"T_WHILE",
+"T_FOR"
+],
+"Generic.CodeAnalysis.RequireExplicitBooleanOperatorPrecedence": [
+"T_BOOLEAN_AND",
+"T_BOOLEAN_OR",
+"T_LOGICAL_AND",
+"T_LOGICAL_OR",
+"T_LOGICAL_XOR"
+],
+"Generic.CodeAnalysis.UnusedFunctionParameter": [
+"T_FUNCTION",
+"T_CLOSURE",
+"T_FN"
+],
+"Generic.PHP.Syntax": [
+"T_OPEN_TAG_WITH_ECHO",
+"T_OPEN_TAG"
+],
+"Squiz.PHP.CommentedOutCode": [
+"T_COMMENT"
+],
+"Universal.Arrays.DuplicateArrayKey": [
+"T_OPEN_SHORT_ARRAY",
+"T_ARRAY"
+],
+"Universal.CodeAnalysis.ConstructorDestructorReturn": [
+"T_FUNCTION"
+],
+"Universal.CodeAnalysis.ForeachUniqueAssignment": [
+"T_FOREACH"
+],
+"Universal.CodeAnalysis.StaticInFinalClass": [
+"T_STRING",
+"T_FUNCTION",
+"T_FN",
+"T_STATIC"
+],
+"Universal.ControlStructures.DisallowLonelyIf": [
+"T_ELSE"
+],
+"Universal.Files.SeparateFunctionsFromOO": [
+"T_OPEN_TAG_WITH_ECHO",
+"T_OPEN_TAG"
+],
+"Universal.CodeAnalysis.NoEchoSprintf": [
+"T_ECHO"
+],
+"Universal.CodeAnalysis.NoDoubleNegative": [
+"T_BOOLEAN_NOT"
+],
+"Universal.Attributes.BracketSpacing": [
+"T_ATTRIBUTE"
+],
+"Universal.Attributes.DisallowAttributeParentheses": [
+"T_ATTRIBUTE"
+]
+}

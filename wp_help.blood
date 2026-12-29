@@ -1,0 +1,412 @@
+/// What the WordPress rules share. A port of the helpers of WordPressCS (MIT licence).
+/// Copyright (c) 2009 John Godley and contributors
+namespace whiff
+
+// Names
+
+/// The lists of `wpdata` that name `b` is on; `fold` looks it up in lower case.
+pub fn lists_of(b: [u8], fold: bool) -> u64 {
+    if b.len == 0 || b.len > WORD_LIMIT { return 0 }
+    let h: u32 = 0x811c9dc5
+    for c in b { h = (h ^ (if fold && c >= 'A' && c <= 'Z' { c + 32 } else { c }).to_u32()).wrapping_mul(16777619) }
+    h ^= h >> 15
+    let at = h & WORD_MASK
+    while true {
+        let n = WORD_SLOTS[at.to_u64()].to_u64()
+        if n == 0 { return 0 }
+        let w = bytes_of(WORDS[n - 1])
+        if w.len == b.len {
+            let same = true
+            for i in 0..b.len { if w[i] != (if fold && b[i] >= 'A' && b[i] <= 'Z' { b[i] + 32 } else { b[i] }) { same = false; break } }
+            if same { return WORD_LISTS[n - 1] }
+        }
+        at = (at + 1) & WORD_MASK
+    }
+    0
+}
+
+pub fn on_list(s: str, list: u64) -> bool { lists_of(bytes_of(s), true) & list != 0 }
+pub fn on_list_as_is(s: str, list: u64) -> bool { lists_of(bytes_of(s), false) & list != 0 }
+
+/// The lists with the text of token `i`, in lower case. Many rules ask this about the same token.
+pub fn Report.lists_at(mut r: Report, f: File, i: i64) -> u64 {
+    if r.looked_up != i {
+        r.looked_up = i
+        r.lists = lists_of(f.text(i), true)
+    }
+    r.lists
+}
+
+/// Functions: those on some lists, and more from the settings, in lower case.
+pub struct Names { pub lists: u64, pub more: Vec<str> = [] }
+
+pub fn Names.has(n: Names, name: str) -> bool {
+    if lists_of(bytes_of(name), true) & n.lists != 0 { return true }
+    if n.more.len() == 0 { return false }
+    let low = low_of(name)
+    for m in n.more { if m == low { return true } }
+    false
+}
+
+// Settings
+
+/// Whether the settings leave out `group` of the rule at work.
+pub fn Props.leaves_out(p: Props, r: Report, group: str) -> bool {
+    if p.wp_excluded.len() == 0 { return false }
+    own_list(p.wp_excluded, r).contains(group)
+}
+
+/// A list that several rules have, for the rule at work.
+pub fn own_list(lists: Vec<(str, Vec<str>)>, r: Report) -> Vec<str> {
+    let out: Vec<str> = []
+    for (rule, items) in lists { if rule == RULE_NAMES[r.sniff.to_u64()] { out = items.clone() } }
+    out
+}
+
+pub fn lowered(list: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in list { out.push(low_of(x)) }
+    out
+}
+
+/// The parts of a version; a version of two parts gets a third.
+priv fn version_parts(s: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for x in s.split(".") { out.push(number(x)) }
+    if out.len() == 2 { out.push(0) }
+    out
+}
+
+/// Whether version `a` comes before version `b`.
+pub fn is_older(a: str, b: str) -> bool {
+    let x = version_parts(a)
+    let y = version_parts(b)
+    for n in 0..std.num.min(x.len(), y.len()) { if x[n] != y[n] { return x[n] < y[n] } }
+    x.len() < y.len()
+}
+
+priv fn is_number(s: str) -> bool {
+    let digits: u64 = 0
+    let points: u64 = 0
+    for c in bytes_of(s) {
+        if c >= '0' && c <= '9' { digits += 1 } else if c == '.' { points += 1 } else { return false }
+    }
+    digits > 0 && points < 2
+}
+
+/// The oldest version of WordPress that the code has to work with.
+pub fn Props.oldest(p: Props, r: Report) -> str {
+    let v = p.config_minimum.clone()
+    if v == "" || v == "0" { v = first_text(own_list(p.wp_minimum, r)) }
+    if is_number(v) { v } else { "6.7" }
+}
+
+// Calls
+
+const S_NOT_CALLED: [u64; 4] = both(S_OO_SCOPE_TOKENS, set_of([T_FUNCTION, T_NEW, T_AS]))
+
+pub fn File.after_object(f: File, i: i64) -> bool { f.is_in(f.code_before(i - 1), S_OBJECT_OPERATORS) }
+
+/// Whether the name at `i` is the end of a longer name.
+pub fn File.is_namespaced(f: File, i: i64) -> bool {
+    let prev = f.code_before(i - 1)
+    if f.k(prev) != T_NS_SEPARATOR { return false }
+    let first = f.k(f.code_before(prev - 1))
+    first == T_STRING || first == T_NAMESPACE
+}
+
+/// Whether the name at `i` calls a global function, or imports one.
+pub fn File.calls_or_imports(f: File, i: i64) -> bool {
+    let next = f.code_from(i + 1)
+    if next < 0 { return false }
+    let open = f.k(next) == T_OPEN_PARENTHESIS
+    if !open && f.k(next) != T_AS && f.k(next) != T_SEMICOLON { return false }
+    let prev = f.prev_not(S_EMPTY_OR_AMP, i - 1, 0)
+    if !open && !(f.k(prev) == T_STRING && f.is(prev, "function")) { return false }
+    !f.is_in(prev, S_NOT_CALLED) && !f.after_object(i) && !f.is_namespaced(i) && !f.in_attribute(i)
+}
+
+/// The opening parenthesis of the call to a global function at `i`; -1 when it is none.
+pub fn File.global_call(f: File, i: i64) -> i64 {
+    let next = f.code_from(i + 1)
+    if f.k(next) != T_OPEN_PARENTHESIS || f.paren_closer(next) < 0 || !f.calls_or_imports(i) { return -1 }
+    next
+}
+
+/// The arguments of the global function on `list` that is called at `i`; none for anything else and for a call without any.
+pub fn Report.call_args(mut r: Report, f: File, i: i64, list: u64) -> Vec<Arg> {
+    if r.lists_at(f, i) & list == 0 || f.global_call(i) < 0 { return [] }
+    f.args_of(i, 0)
+}
+
+/// The first token of an argument that is not a blank or a comment; -1 for none.
+pub fn File.first_of(f: File, a: Arg) -> i64 { f.next_not(S_EMPTY_TOKENS, a.start, a.end + 1) }
+
+/// The text of an argument without comments and without quotes.
+pub fn File.plain(f: File, a: Arg) -> str { unquoted(f.args_text(a, true)) }
+
+/// The function that token `i` is an argument of, if it is one of `names`; -1 otherwise.
+/// Looks at the innermost call, or with `outer` at all of them, the outermost first.
+pub fn File.call_around(f: File, i: i64, names: Names, outer: bool) -> i64 {
+    let found: i64 = -1
+    let n = f.nest(i)
+    while n >= 0 {
+        let prev = f.code_before(f.nests[n.to_u64()].token.to_i64() - 1)
+        if prev >= 0 && f.k(prev) == T_STRING {
+            if !names.has(f.string(prev)) { if !outer { return -1 } }
+            else if !f.after_object(prev) && !f.is_namespaced(prev) {
+                if !outer { return prev }
+                found = prev
+            }
+        }
+        n = f.nests[n.to_u64()].up.to_i64()
+    }
+    found
+}
+
+/// Whether the innermost parentheses around `i` belong to a word of `set`.
+pub fn File.right_inside(f: File, i: i64, set: [u64; 4]) -> bool {
+    if !f.nested(i) { return false }
+    let owner = f.owner_of(f.inner_paren(i))
+    owner >= 0 && f.is_in(owner, set)
+}
+
+pub fn File.in_unset(f: File, i: i64) -> bool { f.last_owner(i, set_of([T_UNSET])) >= 0 }
+
+pub fn File.in_type_test(f: File, i: i64) -> bool { f.call_around(i, Names { lists: W_TYPE_TEST }, false) >= 0 }
+
+pub fn File.in_isset(f: File, i: i64) -> bool {
+    if f.right_inside(i, set_of([T_ISSET, T_EMPTY])) { return true }
+    let call = f.call_around(i, Names { lists: W_KEY_EXISTS }, false)
+    if call < 0 { return false }
+    if f.arg(f.args_of(call, 0), 2, "array") is .Some(a) { i >= a.start && i <= a.end } else { false }
+}
+
+const S_SAFE_CASTS: [u64; 4] = set_of([T_INT_CAST, T_DOUBLE_CAST, T_BOOL_CAST, T_UNSET_CAST])
+pub fn is_safe_cast(kind: u8) -> bool { has(S_SAFE_CASTS, kind) }
+pub fn File.is_cast_safe(f: File, i: i64) -> bool { f.is_in(f.code_before(i - 1), S_SAFE_CASTS) }
+
+pub fn File.in_array_comparison(f: File, i: i64) -> bool {
+    let call = f.call_around(i, Names { lists: W_COMPARES_ITEMS }, true)
+    if call < 0 { return false }
+    !f.is_ci(call, "array_keys") || f.arg(f.args_of(call, 0), 2, "filter_value") is .Some(_)
+}
+
+/// The argument of `array_map` or `map_deep` that says which function to call.
+pub fn File.callback_of(f: File, call: i64) -> Option<Arg> { f.arg(f.args_of(call, 0), if f.is_ci(call, "array_map") { 1 } else { 2 }, "callback") }
+
+// Variables
+
+/// The keys in the square brackets after the variable at `i`.
+pub fn File.keys_after(f: File, i: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    if f.k(i) != T_VARIABLE { return out }
+    let x = i
+    while true {
+        let open = f.code_from(x + 1)
+        if open < 0 || f.k(open) != T_OPEN_SQUARE_BRACKET || f.bracket_closer(open) < 0 { break }
+        x = f.bracket_closer(open)
+        out.push(text_of(trim_both(f.compact_text(open + 1, x - 1, true))))
+    }
+    out
+}
+
+const S_NO_COALESCE: [u64; 4] = without(S_COMPARISON_TOKENS, set_of([T_COALESCE]))
+
+pub fn File.is_compared(f: File, i: i64, coalesce: bool) -> bool {
+    if f.right_inside(i, set_of([T_SWITCH, T_MATCH])) { return true }
+    let set = if coalesce { S_COMPARISON_TOKENS } else { S_NO_COALESCE }
+    if f.is_in(f.code_before(i - 1), set) { return true }
+    let next = f.code_from(i + 1)
+    while next >= 0 && f.k(next) == T_OPEN_SQUARE_BRACKET && f.bracket_closer(next) >= 0 { next = f.code_from(f.bracket_closer(next) + 1) }
+    next >= 0 && f.is_in(next, set)
+}
+
+pub fn File.is_assigned(f: File, i: i64, coalesce: bool) -> bool {
+    if f.k(i) != T_VARIABLE && f.k(i) != T_CLOSE_SQUARE_BRACKET { return false }
+    let next = f.next_local(S_EMPTY_TOKENS, i + 1, f.n, true)
+    while next >= 0 && f.k(next) == T_OPEN_SQUARE_BRACKET && f.bracket_closer(next) >= 0 {
+        next = f.next_local(S_EMPTY_TOKENS, f.bracket_closer(next) + 1, f.n, true)
+    }
+    next >= 0 && f.is_in(next, S_ASSIGNMENT_TOKENS) && (coalesce || f.k(next) != T_COALESCE_EQUAL)
+}
+
+/// The variables, properties and items that the list at `i` gives a value.
+pub fn File.list_targets(f: File, i: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if f.k(i) == T_OPEN_SHORT_ARRAY && f.square(i) != Square.List { return out }
+    for x in f.list_items(i) {
+        if x.start < 0 { continue }
+        if !x.nested { out.push(x.start); continue }
+        for y in f.list_targets(x.start) { out.push(y) }
+    }
+    out
+}
+
+pub fn is_reserved_variable(name: str) -> bool {
+    match name {
+        "_SERVER" | "_GET" | "_POST" | "_REQUEST" | "_SESSION" | "_ENV" | "_COOKIE" | "_FILES" | "GLOBALS" | "http_response_header" | "argc" | "argv"
+        | "php_errormsg" | "HTTP_SERVER_VARS" | "HTTP_GET_VARS" | "HTTP_POST_VARS" | "HTTP_SESSION_VARS" | "HTTP_ENV_VARS" | "HTTP_COOKIE_VARS"
+        | "HTTP_POST_FILES" | "HTTP_RAW_POST_DATA" => true,
+        _ => false,
+    }
+}
+
+pub fn is_superglobal(name: str) -> bool {
+    match name { "_SERVER" | "_GET" | "_POST" | "_REQUEST" | "_SESSION" | "_ENV" | "_COOKIE" | "_FILES" | "GLOBALS" => true, _ => false }
+}
+
+/// The name in words with underscores between them.
+pub fn snake_case(name: str) -> str {
+    let b = bytes_of(name)
+    let out = std.bytes.Bytes.new()
+    let plain = true
+    for n in 0..b.len {
+        let c = b[n]
+        let upper = c >= 'A' && c <= 'Z'
+        if upper && n > 0 && b[n - 1] != '_' { out.push_byte('_') }
+        out.push_byte(c)
+        if c >= 0x80 { plain = false }
+    }
+    let s = text_of(out.view_of())
+    if plain { low_of(s) } else { s.lower() }
+}
+
+// Declarations
+
+const S_BEFORE_FUNCTION: [u64; 4] = both(S_METHOD_PREFIXES, S_SPACE)
+
+pub fn File.is_deprecated(f: File, i: i64) -> bool {
+    let end = f.before_declaration(i, S_BEFORE_FUNCTION)
+    if f.k(end) != T_DOC_COMMENT_CLOSE_TAG { return false }
+    for t in f.tags(f.comment_start(end)) { if f.is(t, "@deprecated") { return true } }
+    false
+}
+
+/// The names after `extends` or `implements` of the class at `i`.
+pub fn File.parents(f: File, i: i64, word: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let open = f.scope_opener(i)
+    if open < 0 { return out }
+    let x = f.next_kind(word, i + 1, open)
+    if x < 0 { return out }
+    while true {
+        let end = f.next_not(both(S_NAMESPACED, S_EMPTY_TOKENS), x + 1, open + 1)
+        let name = f.bare_text(x + 1, end - 1)
+        if name != "" { out.push(name) }
+        if f.k(end) != T_COMMA { break }
+        x = end
+    }
+    out
+}
+
+/// Whether the class at `i` is a test, by its name or the one it extends.
+pub fn File.is_test_class(f: File, i: i64, p: Props, r: Report) -> bool {
+    if !f.is_in(i, S_OO_SCOPE_TOKENS) { return false }
+    let more: Vec<str> = []
+    for x in own_list(p.wp_test_classes, r) { more.push(low_of(without_root(x))) }
+    let tests = Names { lists: W_TEST_CLASS, more }
+    let space = f.namespace_at(i)
+    let prefix = if space == "" { "" } else { "$space\\" }
+    let name = f.name_of(i)
+    if name != "" && tests.has("$prefix$name") { return true }
+    if f.k(i) == T_TRAIT || f.k(i) == T_ENUM { return false }
+    let parent = first_text(f.parents(i, T_EXTENDS))
+    if parent == "" { return false }
+    if parent.starts_with("\\") { tests.has(text_of(bytes_of(parent)[1..parent.len()])) } else { tests.has("$prefix$parent") }
+}
+
+const S_NOT_A_CONSTANT: [u64; 4] = both(both(S_OO_SCOPE_TOKENS, S_OBJECT_OPERATORS), both(S_SCOPE_MODIFIERS, set_of([
+    T_NAMESPACE, T_USE, T_EXTENDS, T_IMPLEMENTS, T_NEW, T_FUNCTION, T_INSTANCEOF, T_INSTEADOF, T_GOTO, T_AS,
+])))
+
+/// Whether the name at `i` reads a global constant.
+pub fn File.is_global_constant(f: File, i: i64) -> bool {
+    if f.k(i) != T_STRING { return false }
+    let next = f.code_from(i + 1)
+    if next >= 0 && (f.k(next) == T_OPEN_PARENTHESIS || f.k(next) == T_DOUBLE_COLON) { return false }
+    let prev = f.code_before(i - 1)
+    if f.is_in(prev, S_NOT_A_CONSTANT) || f.is_namespaced(i) || f.is_class_constant(prev) { return false }
+    let x = i
+    while x > 0 && f.line(x) == f.line(i) { x -= 1 }
+    let first = f.code_from(x + 1)
+    if first < 0 || f.k(first) != T_USE { return true }
+    let word = f.code_from(first + 1)
+    if word < 0 { return true }
+    f.k(word) == T_STRING && f.is(word, "const") && f.next_kind(T_NS_SEPARATOR, word + 1, i) < 0
+}
+
+// Patterns
+
+/// Compiles a pattern of this program, in the syntax of PHP.
+pub fn rx(source: str, fold: bool) -> regex.PcreMatcher {
+    try { regex.compile_pcre_with(source, regex.PcreOptions { case_insensitive: fold })? } catch {
+        regex.Refused { .. } => {
+            assert false
+            rx("a", false)
+        },
+    }
+}
+
+/// A match: where it starts and ends, and its groups.
+pub struct Match { pub start: u64, pub end: u64, pub groups: Vec<str>, pub starts: Vec<i64> }
+
+/// Every match of a pattern in `s`, each after the one before.
+pub fn matches_of(p: regex.PcreMatcher, s: str) -> Vec<Match> {
+    let out: Vec<Match> = []
+    let b = bytes_of(s)
+    let from: u64 = 0
+    while from <= b.len {
+        let spans = p.captures_at(b, from) ?? break
+        let groups: Vec<str> = []
+        let starts: Vec<i64> = []
+        for x in spans {
+            if x is .Some(at) { groups.push(text_of(b[at.lo..at.hi])); starts.push(at.lo.to_i64()) } else { groups.push(""); starts.push(-1) }
+        }
+        let start = starts[0].to_u64()
+        let end = start + groups[0].len()
+        out.push(Match { start, end, groups, starts })
+        from = if end == start { end + 1 } else { end }
+    }
+    out
+}
+
+/// The text with every match taken out.
+pub fn without_matches(p: regex.PcreMatcher, s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let from: u64 = 0
+    for m in matches_of(p, s) { out.push_bytes(bytes_of(s)[from..m.start]); from = m.end }
+    out.push_bytes(bytes_of(s)[from..s.len()])
+    text_of(out.view_of())
+}
+
+pub fn finds(p: regex.PcreMatcher, s: str) -> bool { p.is_match(bytes_of(s)) }
+
+/// The sum of a list of the texts of matches, with a comma between them.
+pub fn listed(found: Vec<Match>) -> str {
+    let out: Vec<str> = []
+    for m in found { out.push(m.groups[0].clone()) }
+    std.text.join(out, ", ")
+}
+
+pub fn is_one_of(s: str, list: [str]) -> bool {
+    for x in list { if x == s { return true } }
+    false
+}
+
+/// The first text of a list; empty for an empty list.
+pub fn first_text(list: Vec<str>) -> str { if list.len() == 0 { "" } else { list[0].clone() } }
+
+const S_BEFORE_NAME: [u64; 4] = both(S_EMPTY_TOKENS, set_of([T_OPEN_PARENTHESIS, T_OPEN_CURLY_BRACKET, T_BITWISE_AND, T_COLON]))
+
+/// The name of the class or function declared at `i`, as PHPCSUtils reads it: broken code can give odd ones.
+pub fn File.name_of(f: File, i: i64) -> str {
+    let k = f.k(i)
+    if k == T_ANON_CLASS || k == T_CLOSURE { return "" }
+    if k == T_FUNCTION && !f.is_ci(i, "function") { return f.string(i) }
+    let stop = if k == T_FUNCTION && f.paren_opener(i) >= 0 { f.paren_opener(i) } else if f.scope_opener(i) >= 0 { f.scope_opener(i) } else { f.n }
+    let start = f.next_not(S_BEFORE_NAME, i + 1, stop)
+    if start < 0 { return "" }
+    let end = f.next_in(S_BEFORE_NAME, start, stop)
+    if end < 0 { f.string(start) } else { f.bare_text(start, end - 1) }
+}

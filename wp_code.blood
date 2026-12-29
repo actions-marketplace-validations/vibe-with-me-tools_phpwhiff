@@ -1,0 +1,304 @@
+/// The WordPress rules about functions of PHP and how code is written. A port of WordPressCS (MIT licence).
+/// Copyright (c) 2009 John Godley and contributors
+namespace whiff
+
+// Functions to avoid
+
+/// The ban of the rule at work on the function at `i`, which may be one of a family.
+priv fn on_ban(ban: Ban, name: str) -> bool {
+    if ban.names.contains(" $name ") { return !ban.allowed.contains(" $name ") }
+    for start in BANNED_STARTS {
+        if name.starts_with(start) && ban.names.contains(" $start* ") { return !ban.allowed.contains(" $name ") }
+    }
+    false
+}
+
+priv fn is_banned(f: File, i: i64, mut r: Report) -> bool {
+    if r.lists_at(f, i) & W_BANNED != 0 { return true }
+    let c = std.text.ascii_lower(f.text(i)[0])
+    if c != 'm' && c != 'c' { return false }
+    let name = lower_text(f.text(i))
+    for start in BANNED_STARTS { if name.starts_with(start) { return true } }
+    false
+}
+
+pub fn restricted_function(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    if !is_banned(f, i, mut r) { return ON }
+    let name = lower_text(f.text(i))
+    let rule = RULE_NAMES[r.sniff.to_u64()]
+    let checked = false
+    for ban in BANS {
+        if ban.rule != rule || !on_ban(ban, name) || p.leaves_out(r, ban.group) { continue }
+        if !checked { if !f.calls_or_imports(i) { return ON }; checked = true }
+        if ban.since != "" && (has_use(f, i, name, p, r) || is_older(p.oldest(r), ban.since)) { continue }
+        r.tell(f, i, ban.error, as_code("${ban.group}_$name"), ban.text.replace("%s", name))
+    }
+    ON
+}
+
+const S_STREAMS: [str; 5] = ["php://input", "php://output", "php://stdin", "php://stdout", "php://stderr"]
+
+priv fn is_local_stream(text: str) -> bool {
+    let bare = unquoted(text)
+    let name = without_root(text)
+    for s in S_STREAMS { if bare == s { return true } }
+    name == "STDIN" || name == "STDOUT" || name == "STDERR" || bare.starts_with("php://temp/") || bare.starts_with("php://fd/")
+}
+
+/// Whether the WordPress way can't replace this call.
+priv fn has_use(f: File, i: i64, name: str, p: Props, r: Report) -> bool {
+    match name {
+        "strip_tags" => f.arg(f.args_of(i, 0), 2, "allowed_tags") is .Some(_),
+        "parse_url" => f.arg(f.args_of(i, 0), 2, "component") is .Some(_) && is_older(p.oldest(r), "4.7.0"),
+        "file_get_contents" => {
+            let args = f.args_of(i, 0)
+            if f.arg(args, 2, "use_include_path") is .Some(a) { if f.args_text(a, true) == "true" { return true } }
+            let file = f.args_text(f.arg(args, 1, "filename") ?? return true, true)
+            if file.contains("http:") || file.contains("https:") { return false }
+            finds(rx(r"(?<!->|::)\b(?:ABSPATH|WP_(?:CONTENT|PLUGIN)_DIR|WPMU_PLUGIN_DIR|TEMPLATEPATH|STYLESHEETPATH|(?:MU)?PLUGINDIR)\b", false), file)
+                || finds(rx(r"(?<!->|::)(?:get_home_path|plugin_dir_path|get_(?:stylesheet|template)_directory|wp_upload_dir)\s*\(", true), file)
+                || is_local_stream(file)
+        },
+        "file_put_contents" | "fopen" | "readfile" => is_local_stream(f.args_text(f.arg(f.args_of(i, 0), 1, "filename") ?? return false, true)),
+        _ => false,
+    }
+}
+
+// Conditions
+
+const S_TERNARY_ASSIGNMENTS: [u64; 4] = without(S_ASSIGNMENT_TOKENS, set_of([T_DOUBLE_ARROW]))
+const S_TERNARY_STARTS: [u64; 4] = both(S_BOOLEAN_OPERATORS, set_of([T_SEMICOLON, T_OPEN_PARENTHESIS, T_INLINE_ELSE]))
+
+pub fn assignment_in_ternary(f: File, i: i64, mut r: Report) -> i64 {
+    let prev = f.code_before(i - 1)
+    let open: i64 = -1
+    let close = prev
+    if f.k(prev) == T_CLOSE_PARENTHESIS {
+        open = f.paren_opener(prev)
+        if open < 0 { return ON }
+    } else {
+        if !f.nested(i) { return ON }
+        open = f.inner_paren(i)
+        close = f.paren_closer(open)
+        let after = f.statement_end(i, set_of([T_COLON, T_CLOSE_PARENTHESIS, T_CLOSE_SQUARE_BRACKET]))
+        if after > 0 && after < close { return ON }
+        let before = f.statement_start(i, set_of([T_COLON, T_OPEN_PARENTHESIS, T_OPEN_SQUARE_BRACKET]))
+        if before > 0 && open < before { return ON }
+        if close > i { close = i }
+    }
+    let from = open
+    while from < close {
+        let sign = f.next_in(S_TERNARY_ASSIGNMENTS, from + 1, close)
+        if sign < 0 { return ON }
+        let start = from
+        let nearer = f.prev_in(S_TERNARY_STARTS, sign - 1, from)
+        if nearer > 0 { start = nearer }
+        let x = sign
+        while x > start && (f.blank(x) || (f.k(x) != T_VARIABLE && f.k(x) != T_CLOSE_SQUARE_BRACKET && f.k(x) != T_CLOSE_PARENTHESIS)) { x -= 1 }
+        if x > start && f.k(x) != T_CLOSE_PARENTHESIS { r.warn(f, sign, "FoundInTernaryCondition", "Variable assignment found within a condition. Did you mean to do a comparison?") }
+        from = sign
+    }
+    ON
+}
+
+const S_YODA_STARTS: [u64; 4] = both(both(S_BOOLEAN_OPERATORS, S_ASSIGNMENT_TOKENS), both(S_TERNARY, set_of([T_CASE, T_RETURN, T_SEMICOLON, T_OPEN_PARENTHESIS])))
+
+pub fn yoda(f: File, i: i64, mut r: Report) -> i64 {
+    let start = std.num.max(f.prev_local(S_YODA_STARTS, i, 0, false), 0)
+    let x = i
+    while x > start && f.k(x) != T_VARIABLE && f.k(x) != T_CLOSE_SQUARE_BRACKET {
+        if f.k(x) == T_CLOSE_PARENTHESIS { return ON }
+        x -= 1
+    }
+    if x <= start { return ON }
+    let next = f.code_from(i + 1)
+    if f.is_in(next, S_CAST_TOKENS) { next = f.code_from(next + 1) }
+    if f.is_in(next, S_CLASS_WORDS_OF) { next = f.next_not(both(S_EMPTY_TOKENS, set_of([T_DOUBLE_COLON])), next + 1, f.n) }
+    if f.k(next) != T_VARIABLE { r.error(f, i, "NotYoda", "Use Yoda Condition checks, you must.") }
+    ON
+}
+
+// Calls
+
+pub fn escaped_not_translated(f: File, i: i64, mut r: Report) -> i64 {
+    let html = f.is_ci(i, "esc_html")
+    if !html && !f.is_ci(i, "esc_attr") { return ON }
+    let open = f.global_call(i)
+    if open < 0 || f.args_of(i, 0).len() < 2 { return ON }
+    let name = lower_text(f.text(i))
+    r.warn(f, i, "Found", "$name() expects only a $$text parameter. Did you mean to use ${name}__() ? Found: ${f.compact_text(i, f.paren_closer(open), true)}")
+    ON
+}
+
+pub fn current_time_stamp(f: File, i: i64, mut r: Report) -> i64 {
+    if !f.is_ci(i, "current_time") { return ON }
+    let open = f.global_call(i)
+    if open < 0 { return ON }
+    let args = f.args_of(i, 0)
+    let a = f.arg(args, 1, "type") ?? return ON
+    let kind = ""
+    for x in a.start..a.end + 1 {
+        if f.blank(x) { continue }
+        if f.is_in(x, S_TEXT_STRING_TOKENS) {
+            kind = text_of(trim_both(bytes_of(unquoted(f.string(x)))))
+            if kind != "U" && kind != "timestamp" { return ON }
+        } else if !f.is_in(x, S_HEREDOC_TOKENS) { return ON }
+    }
+    let gmt = if f.arg(args, 2, "gmt") is .Some(b) { f.args_text(b, true) } else { "" }
+    if gmt != "true" && gmt != "1" {
+        r.warn(f, i, "Requested", "Calling current_time() with a $$type of \"timestamp\" or \"U\" is strongly discouraged as it will not return a Unix (UTC) timestamp. Please consider using a non-timestamp format or otherwise refactoring this code.")
+        return ON
+    }
+    let commented = f.next_in(S_COMMENT_TOKENS, i + 1, f.paren_closer(open) + 1) >= 0
+    r.error_if(f, i, !commented, "RequestedUTC", "Don't use current_time() for retrieving a Unix (UTC) timestamp. Use time() instead. Found: current_time( '$kind', $gmt )")
+    ON
+}
+
+pub fn ini_set(f: File, i: i64, mut r: Report) -> i64 {
+    if (!f.is_ci(i, "ini_set") && !f.is_ci(i, "ini_alter")) || f.global_call(i) < 0 { return ON }
+    let args = f.args_of(i, 0)
+    let option = f.args_text(f.arg(args, 1, "option") ?? return ON, true)
+    let value = f.args_text(f.arg(args, 2, "value") ?? return ON, true)
+    let name = unquoted(option)
+    let set = low_of(unquoted(value))
+    for (n, fine) in SAFE_OPTIONS { if n == name && (fine == "" || " $fine ".contains(" $set ")) { return ON } }
+    let call = "Found: ${lower_text(f.text(i))}($option, $value)"
+    for (n, bad, why) in BAD_OPTIONS {
+        if n == name && (bad == "" || " $bad ".contains(" $set ")) {
+            r.error(f, i, as_code("${name}_Disallowed"), "$call. $why")
+            return ON
+        }
+    }
+    r.warn(f, i, "Risky", "Changing configuration values at runtime is strongly discouraged. $call")
+    ON
+}
+
+const S_AFTER_SILENCE: [u64; 4] = both(S_EMPTY_TOKENS, set_of([T_NS_SEPARATOR, T_BITWISE_AND]))
+
+pub fn silenced_error(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let next = f.next_local(S_AFTER_SILENCE, i + 1, f.n, true)
+    if next >= 0 && f.k(next) == T_STRING {
+        let open = f.next_local(S_EMPTY_TOKENS, next + 1, f.n, true)
+        if open >= 0 && f.k(open) == T_OPEN_PARENTHESIS {
+            let name = lower_text(f.text(next))
+            if p.wp_silence_list && on_list(name, W_MAY_SILENCE) { return ON }
+            if lowered(p.wp_silence_custom).contains(name) { return ON }
+        }
+    }
+    let shown = p.wp_silence_context > 0
+    let length = if shown { p.wp_silence_context } else { 2 }
+    let end = f.statement_end(i, set_of([T_COMMA]))
+    if end - i < length { length = end - i }
+    let found = if shown { " Found: ${f.compact_text(i, i + length - 1, true)}..." } else { "" }
+    r.warn(f, i, "Discouraged", "Silencing errors is strongly discouraged. Use proper error checking instead.$found")
+    ON
+}
+
+pub fn preg_quote_delimiter(f: File, i: i64, mut r: Report) -> i64 {
+    if !f.is_ci(i, "preg_quote") || f.global_call(i) < 0 { return ON }
+    let args = f.args_of(i, 0)
+    if args.len() > 0 && f.arg(args, 2, "delimiter") is .None { r.warn(f, i, "Missing", "Passing the $$delimiter parameter to preg_quote() is strongly recommended.") }
+    ON
+}
+
+pub fn strict_in_array(f: File, i: i64, mut r: Report) -> i64 {
+    let args = r.call_args(f, i, W_STRICT)
+    if args.len() == 0 { return ON }
+    let name = lower_text(f.text(i))
+    if name == "array_keys" && f.arg(args, 2, "filter_value") is .None { return ON }
+    let at = i
+    let code = "MissingTrueStrict"
+    if f.arg(args, 3, "strict") is .Some(a) {
+        let value = low_of(f.args_text(a, true))
+        if value == "true" { return ON }
+        at = a.start
+        if value == "false" { code = "FoundNonStrictFalse" }
+    }
+    r.warn(f, at, code, "Not using strict comparison for $name; supply true for $$strict argument.")
+    ON
+}
+
+pub fn type_cast(f: File, i: i64, mut r: Report) -> i64 {
+    let cast = f.string(i).replace(" ", "")
+    match f.k(i) {
+        T_DOUBLE_CAST => if low_of(cast) != "(float)" { r.fix(f, i, "DoubleRealFound", "Normalized type keywords must be used; expected \"(float)\" but found \"$cast\"") },
+        T_UNSET_CAST => { r.error(f, i, "UnsetFound", "Using the \"(unset)\" cast is forbidden as the type cast is removed in PHP 8.0. Use the \"unset()\" language construct instead.") },
+        T_BINARY_CAST => { r.warn(f, i, "BinaryFound", "Using binary casting is strongly discouraged. Found: \"$cast\"") },
+        _ => {},
+    }
+    ON
+}
+
+// Classes
+
+const S_NEW_STOPS: [u64; 4] = set_of([T_OPEN_PARENTHESIS, T_WHITESPACE, T_SEMICOLON, T_CLOSE_PARENTHESIS, T_CLOSE_TAG])
+
+/// The full name of the class that `::`, `new`, `extends` or `implements` at `i` is about; empty for none.
+priv fn class_at(f: File, i: i64) -> str {
+    let k = f.k(i)
+    let name = ""
+    let from = i - 1
+    if k == T_DOUBLE_COLON {
+        let end = f.code_before(i - 1)
+        if f.k(end) != T_STRING { return "" }
+        let start = f.prev_not(S_NAMESPACED, end - 1, 0) + 1
+        name = f.bare_text(start, end)
+        from = start - 1
+    } else {
+        if k == T_NEW {
+            let next = f.code_from(i + 1)
+            if next < 0 || f.k(next) == T_READONLY || f.k(next) == T_ANON_CLASS || f.k(next) == T_ATTRIBUTE { return "" }
+        }
+        let stop = f.next_in(if k == T_NEW { S_NEW_STOPS } else { set_of([T_OPEN_CURLY_BRACKET, T_WHITESPACE]) }, i + 2, f.n)
+        if stop < 0 { return "" }
+        name = f.bare_text(i + 2, stop - 1)
+    }
+    if name == "" || name == "0" { return "" }
+    if !name.starts_with("\\") {
+        if low_of(name).starts_with("namespace\\") { name = text_of(bytes_of(name)[10..name.len()]) }
+        let space = f.namespace_at(from)
+        name = if space == "" { "\\$name" } else { "\\$space\\$name" }
+    }
+    let low = low_of(name)
+    if low == "\\parent" || low == "\\self" || low == "\\static" { "" } else { name }
+}
+
+pub fn restricted_class(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let name = class_at(f, i)
+    let low = low_of(name)
+    if (low == "\\mysqli" || low == "\\pdo" || low == "\\pdostatement") && !p.leaves_out(r, "mysql") {
+        r.error(f, i, as_code("mysql_$name"), "Accessing the database directly should be avoided. Please use the $$wpdb object and associated functions instead. Found: $name.")
+    }
+    ON
+}
+
+/// The name without the separator in front, when it is on `list`.
+priv fn listed_class(f: File, i: i64, list: u64) -> str {
+    let name = class_at(f, i)
+    if name == "" { return "" }
+    let bare = text_of(bytes_of(name)[1..name.len()])
+    if on_list(bare, list) { bare } else { "" }
+}
+
+pub fn class_name_case(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let name = listed_class(f, i, W_WP_CLASS)
+    if name == "" { return ON }
+    for c in WP_CLASSES {
+        if c.len() != name.len() || low_of(c) != low_of(name) { continue }
+        if c != name { r.warn(f, i, "Incorrect", "It is strongly recommended to refer to classes by their properly cased name. Expected: $c Found: $name") }
+        break
+    }
+    ON
+}
+
+pub fn deprecated_class(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let name = listed_class(f, i, W_OLD_CLASS)
+    if name == "" || p.leaves_out(r, "deprecated_classes") { return ON }
+    let low = low_of(name)
+    for (c, other, version) in DEPRECATED_CLASSES {
+        if c != low { continue }
+        let more = if other == "" { "" } else { " Use $other instead." }
+        r.tell(f, i, is_older(version, p.oldest(r)), as_code("${low}Found"), "The $name class has been deprecated since WordPress version $version.$more")
+    }
+    ON
+}

@@ -1,0 +1,432 @@
+/// The WordPress rules about how WordPress itself is used. A port of WordPressCS (MIT licence).
+/// Copyright (c) 2009 John Godley and contributors
+namespace whiff
+
+// What WordPress gave up
+
+pub fn deprecated_wp_function(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    if r.lists_at(f, i) & W_DEPRECATED == 0 || !f.calls_or_imports(i) || p.leaves_out(r, "deprecated_functions") { return ON }
+    let name = lower_text(f.text(i))
+    let low: u64 = 0
+    let high = DEPRECATED_FUNCTIONS.len
+    while low < high {
+        let mid = (low + high) / 2
+        if DEPRECATED_FUNCTIONS[mid].0 < name { low = mid + 1 } else { high = mid }
+    }
+    let (_, other, version) = DEPRECATED_FUNCTIONS[low]
+    let more = if other == "" { "" } else { " Use $other instead." }
+    r.tell(f, i, is_older(version, p.oldest(r)), as_code("${name}Found"), "${f.string(i)}() has been deprecated since WordPress version $version.$more")
+    ON
+}
+
+pub fn deprecated_parameter(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let args = r.call_args(f, i, W_OLD_PARAMETER)
+    if args.len() == 0 || p.leaves_out(r, "wp_deprecated_parameters") { return ON }
+    let name = lower_text(f.text(i))
+    for (function, place, parameter, kind, value, version) in DEPRECATED_PARAMETERS {
+        if function != name { continue }
+        let a = f.arg(args, place, parameter) ?? continue
+        let raw = f.args_text(a, false)
+        let same = match raw {
+            "true" | "false" | "null" => kind == raw,
+            "array()" | "[]" => kind == "array",
+            _ => kind == "text" && unquoted(raw) == value,
+        }
+        if same { continue }
+        let more = if kind != "null" && a.name < 0 && place < args.len().to_i64() { " Use \"${if kind == "array" { "Array" } else { value }}\" instead." } else { " Instead do not pass the parameter." }
+        r.tell(f, i, is_older(version, p.oldest(r)), as_code("${capital(name)}Param${place}Found"), "The parameter \"$raw\" at position #$place of $name() has been deprecated since WordPress version $version.$more")
+    }
+    ON
+}
+
+pub fn deprecated_value(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let args = r.call_args(f, i, W_OLD_VALUE)
+    if args.len() == 0 || p.leaves_out(r, "wp_deprecated_parameter_values") { return ON }
+    let name = lower_text(f.text(i))
+    for (function, place, parameter, value, other, version) in DEPRECATED_VALUES {
+        if function != name { continue }
+        let a = f.arg(args, place, parameter) ?? continue
+        let at = f.first_of(a)
+        if at < 0 || unquoted(f.string(at)) != value { continue }
+        let more = if other == "" { "" } else { " Use $other instead." }
+        r.tell(f, at, is_older(version, p.oldest(r)), "Found", "The parameter value \"$value\" has been deprecated since WordPress version $version.$more")
+    }
+    ON
+}
+
+priv fn instead_of(name: str) -> str {
+    for (constant, other) in CONSTANTS_INSTEAD { if constant == name { return other.clone() } }
+    ""
+}
+
+pub fn discouraged_constant(f: File, i: i64, mut r: Report) -> i64 {
+    if f.is_ci(i, "define") {
+        if f.global_call(i) < 0 { return ON }
+        let a = f.arg(f.args_of(i, 0), 1, "constant_name") ?? return ON
+        let name = f.plain(a)
+        if on_list_as_is(name, W_BAD_CONSTANT) {
+            r.warn(f, f.first_of(a), as_code("${name}DeclarationFound"), "Found declaration of constant \"$name\". Use ${instead_of(name)} instead.")
+        }
+        return ON
+    }
+    if !has_upper(f.text(i)[0..1]) || lists_of(f.text(i), false) & W_BAD_CONSTANT == 0 || !f.is_global_constant(i) { return ON }
+    let name = f.string(i)
+    r.warn(f, i, as_code("${name}UsageFound"), "Found usage of constant \"$name\". Use ${instead_of(name)} instead.")
+    ON
+}
+
+// Calls
+
+pub fn capability(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let args = r.call_args(f, i, W_CAPABILITY_CALL)
+    if args.len() == 0 || p.leaves_out(r, "caps_not_roles") { return ON }
+    let call = lower_text(f.text(i))
+    let place: i64 = 1
+    let parameter = ""
+    for (function, at, name) in CAPABILITY_CALLS { if function == call { place = at; parameter = name.clone(); break } }
+    let a = f.arg(args, place, parameter) ?? return ON
+    let first: i64 = -1
+    for x in a.start..a.end + 1 {
+        if f.blank(x) { continue }
+        if f.k(x) != T_CONSTANT_ENCAPSED_STRING || first >= 0 {
+            r.minor(f, x, "Undetermined", "Couldn't determine the value passed to the $$$parameter parameter in function call to $call(). Please check if it matches a valid capability. Found: ${f.args_text(a, true)}")
+            return ON
+        }
+        first = x
+    }
+    if first < 0 { return ON }
+    let name = unquoted(f.string(first))
+    let lists = lists_of(bytes_of(name), false)
+    if lists & W_CAPABILITY != 0 { return ON }
+    if name == "" || name == "0" {
+        r.error(f, first, "Invalid", "An empty string is not a valid capability. Empty string found as the $$$parameter parameter in a function call to $call()\"")
+        return ON
+    }
+    if p.wp_capabilities.contains(name) { return ON }
+    if lists & W_OLD_CAPABILITY != 0 {
+        r.tell(f, first, is_older("3.0.0", p.oldest(r)), "Deprecated", "The capability \"$name\", found in the function call to $call(), has been deprecated since WordPress version 3.0.0.")
+    } else if lists & W_ROLE != 0 {
+        r.error(f, first, "RoleFound", "Capabilities should be used instead of roles. Found \"$name\" in function call to $call()")
+    } else {
+        r.warn(f, first, "Unknown", "Found unknown capability \"$name\" in function call to $call(). Please check the spelling of the capability. If this is a custom capability, please verify the capability is registered with WordPress via a call to WP_Role(s)->add_cap().\nCustom capabilities can be made known to this sniff by setting the \"custom_capabilities\" property in the PHPCS ruleset.")
+    }
+    ON
+}
+
+pub fn meta_single(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let args = r.call_args(f, i, W_META)
+    if args.len() == 0 || p.leaves_out(r, "get_meta") { return ON }
+    let general = lower_text(f.text(i)).starts_with("get_metadata")
+    let key = if general { "meta_key" } else { "key" }
+    let place: i64 = if general { 3 } else { 2 }
+    if f.arg(args, place, key) is .None || f.arg(args, place + 1, "single") is .Some(_) { return ON }
+    r.warn(f, i, "Missing", "When passing the $$$key parameter to ${f.string(i)}(), it is recommended to also pass the $$single parameter to explicitly indicate whether a single value or multiple values are expected to be returned.")
+    ON
+}
+
+const S_FALSE_PARTS: [u64; 4] = both(S_EMPTY_TOKENS, set_of([T_FALSE, T_NS_SEPARATOR]))
+const S_FIXED_TEXT: [u64; 4] = both(both(S_EMPTY_TOKENS, S_HEREDOC_TOKENS), set_of([T_CONSTANT_ENCAPSED_STRING]))
+
+/// Whether an argument is `false` or an empty value.
+priv fn is_falsy(f: File, a: Arg) -> bool {
+    let end = a.end + 1
+    if f.next_not(S_FALSE_PARTS, a.start, end) < 0 { return true }
+    let x = f.first_of(a)
+    let k = f.k(x)
+    if k == T_ARRAY || k == T_OPEN_SHORT_ARRAY {
+        let (open, close) = f.array_ends(x) ?? return false
+        return f.next_not(S_EMPTY_TOKENS, close + 1, end) < 0 && f.next_not(S_EMPTY_TOKENS, open + 1, close) < 0
+    }
+    if f.is_in(x, S_TEXT_STARTS) {
+        if k == T_DOUBLE_QUOTED_STRING || f.next_not(S_FIXED_TEXT, a.start, end) >= 0 { return false }
+        let text = unquoted(f.whole_string(x))
+        return text == "0" || text == ""
+    }
+    if f.next_not(S_EMPTY_TOKENS, x + 1, end) >= 0 || (k != T_LNUMBER && k != T_DNUMBER) { return false }
+    for c in bytes_of(in_decimals(f.string(x)) ?? "1") {
+        if c == 'e' || c == 'E' { break }
+        if c >= '1' && c <= '9' { return false }
+    }
+    true
+}
+
+pub fn enqueued_parameters(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let args = r.call_args(f, i, W_ENQUEUE)
+    if args.len() == 0 || p.leaves_out(r, "Enqueued") || f.arg(args, 2, "src") is .None { return ON }
+    let call = lower_text(f.text(i))
+    let style = call.contains("_style")
+    let at = i
+    let missing = true
+    if f.arg(args, 4, "ver") is .Some(a) {
+        at = f.first_of(a)
+        if at < 0 { at = a.start }
+        missing = low_of(without_root(f.args_text(a, true))) == "null"
+        if !missing && is_falsy(f, a) {
+            r.error(f, at, "NoExplicitVersion", "Version parameter is not explicitly set or has been set to an equivalent of \"false\" for $call; This means that the WordPress core version will be used which is not recommended for plugin or theme development.")
+        }
+    }
+    if missing { r.warn(f, at, "MissingVersion", "Resource version not set in call to $call(). This means new versions of the ${if style { "style" } else { "script" }} may not always be loaded due to browser caching.") }
+    if !style && f.arg(args, 5, "in_footer") is .None {
+        r.warn(f, i, "NotInFooter", "In footer ($$in_footer) is not set explicitly $call; It is recommended to load scripts in the footer. Please set this value to `true` to load it in the footer, or explicitly `false` if it should be loaded in the header.")
+    }
+    ON
+}
+
+pub fn enqueued_resources(f: File, i: i64, mut r: Report) -> i64 {
+    let html = f.k(i) == T_INLINE_HTML
+    let end = if html { i } else { f.string_end(i) }
+    let near = false
+    for x in i..end + 1 { if find_in(f.text(x), "stylesheet") is .Some(_) || find_in(f.text(x), "<script") is .Some(_) { near = true; break } }
+    if near {
+        let text = if html { f.string(i) } else { unquoted(f.whole_string(i)) }
+        let first = if f.is_in(i, S_HEREDOC_TOKENS) { i + 1 } else { i }
+        for m in matches_of(rx(r" rel=\\?['\x22]?stylesheet\\?['\x22]?", false), text) {
+            r.error(f, first + lines_before(text, m.start), "NonEnqueuedStylesheet", "Stylesheets must be registered/enqueued via wp_enqueue_style()")
+        }
+        for m in matches_of(rx(r"<script[^>]*(?<=src=)", false), text) {
+            r.error(f, first + lines_before(text, m.start), "NonEnqueuedScript", "Scripts must be registered/enqueued via wp_enqueue_script()")
+        }
+    }
+    end + 1
+}
+
+priv fn lines_before(s: str, at: u64) -> i64 {
+    let n: i64 = 0
+    for c in bytes_of(s)[0..at] { if c == '\n' { n += 1 } }
+    n
+}
+
+// Global variables
+
+pub fn global_override(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let k = f.k(i)
+    if has(S_OO_SCOPE_TOKENS, k) { return if f.scope_condition(i) == i && f.scope_closer(i) >= 0 && f.is_test_class(i, p, r) { f.scope_closer(i) } else { ON } }
+    let inside = f.within(i, set_of([T_FUNCTION, T_CLOSURE]))
+    let scoped = inside || p.wp_files_scoped
+    if k == T_VARIABLE {
+        if f.is(i, "$$GLOBALS") || !scoped { overriding(f, i, false, mut r) }
+        return ON
+    }
+    if k == T_GLOBAL { if scoped { after_global(f, i, inside, mut r) }; return ON }
+    if scoped { return ON }
+    if f.list_ends(i, false) is .Some((_, close)) {
+        for x in f.list_targets(i) { overriding(f, x, true, mut r) }
+        return close
+    }
+    ON
+}
+
+priv fn is_kept_global(name: str) -> bool { on_list_as_is(name, W_WP_GLOBAL) && name != "content_width" && name != "wp_cockneyreplace" }
+
+const S_COMPUTED: [u64; 4] = set_of([T_VARIABLE, T_STRING, T_DOUBLE_QUOTED_STRING])
+
+priv fn overriding(f: File, i: i64, in_list: bool, mut r: Report) {
+    let text = f.string(i)
+    let name = if text.len() > 0 { text_of(bytes_of(text)[1..text.len()]) } else { "" }
+    if name == "GLOBALS" {
+        let open = f.code_from(i + 1)
+        if open < 0 || f.k(open) != T_OPEN_SQUARE_BRACKET || f.bracket_closer(open) < 0 { return }
+        name = ""
+        for x in (open + 1)..f.bracket_closer(open) {
+            if f.is_in(x, S_COMPUTED) { return }
+            if f.k(x) == T_CONSTANT_ENCAPSED_STRING { name.push(unquoted(f.string(x))) }
+        }
+        text = "$$GLOBALS['$name']"
+    }
+    if !is_kept_global(name) { return }
+    if !in_list {
+        if !f.is_assigned(i, true) && f.foreach_part(i) != Part.After { return }
+        if f.last_owner(i, S_ANY_FUNCTION) >= 0 || f.is_property(i) { return }
+    }
+    prohibited(f, i, text, mut r)
+}
+
+priv fn prohibited(f: File, i: i64, name: str, mut r: Report) { r.error(f, i, "Prohibited", "Overriding WordPress globals is prohibited. Found assignment to $name") }
+
+priv fn after_global(f: File, i: i64, inside: bool, mut r: Report) {
+    let names: Vec<str> = []
+    let x = i + 1
+    let stop = f.next_in(set_of([T_SEMICOLON, T_CLOSE_TAG]), x, f.n)
+    while x < stop {
+        if f.k(x) == T_VARIABLE && is_kept_global(text_of(f.text(x)[1..f.text(x).len])) { names.push(f.string(x)) }
+        x += 1
+    }
+    if names.len() == 0 { return }
+    let end = f.n
+    if inside {
+        let function = f.last_condition_in(i, S_ANY_FUNCTION)
+        if f.scope_closer(function) < 0 { return }
+        end = f.scope_closer(function)
+    }
+    while x < end {
+        let at = x
+        x += 1
+        if f.is_in(at, S_CLOSED_SCOPES) {
+            if f.scope_closer(at) < 0 { break }
+            x = f.scope_closer(at) + 1
+            continue
+        }
+        if f.k(at) == T_LIST || f.k(at) == T_OPEN_SHORT_ARRAY {
+            if f.list_ends(at, false) is .Some((_, close)) {
+                for y in f.list_targets(at) {
+                    let name = f.string(y)
+                    if name == "$$GLOBALS" { name = "$$${unquoted(first_text(f.keys_after(y)))}" }
+                    if names.contains(name) { overriding(f, y, true, mut r) }
+                }
+                x = close + 1
+            }
+            continue
+        }
+        if f.k(at) != T_VARIABLE || !names.contains(f.string(at)) || f.after_object(at) { continue }
+        if f.is_assigned(at, true) || f.foreach_part(at) == Part.After { prohibited(f, at, f.string(at), mut r) }
+    }
+}
+
+// CronInterval
+
+const S_CALLBACK_PARTS: [u64; 4] = both(S_STRING_TOKENS, set_of([T_CLOSURE, T_FN, T_ELLIPSIS]))
+
+priv fn function_named(f: File, name: str) -> i64 {
+    let x: i64 = 0
+    while x < f.n {
+        if f.k(x) == T_FUNCTION {
+            if low_of(f.name_of(x)) == low_of(name) { return x }
+            if f.scope_closer(x) >= 0 { x = f.scope_closer(x) }
+        }
+        x += 1
+    }
+    -1
+}
+
+const PERIODS: [(str, str); 6] = [
+    ("MINUTE_IN_SECONDS", "60"), ("HOUR_IN_SECONDS", "3600"), ("DAY_IN_SECONDS", "86400"),
+    ("WEEK_IN_SECONDS", "604800"), ("MONTH_IN_SECONDS", "2592000"), ("YEAR_IN_SECONDS", "31536000"),
+]
+
+pub fn cron_interval(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    if f.text(i).len != 16 || unquoted(f.string(i)) != "cron_schedules" { return ON }
+    let call = f.call_around(i, Names { lists: 0, more: ["add_filter"] }, false)
+    if call < 0 { return ON }
+    let a = f.arg(f.args_of(call, 0), 2, "callback") ?? return ON
+    if i >= a.start && i <= a.end { return ON }
+    let seconds = cron_seconds(f, a) ?? { r.warn(f, i, "ChangeDetected", "Detected changing of cron_schedules, but could not detect the interval value."); return ON }
+    if seconds.0 == "" || seconds.1 >= p.wp_min_interval.to_f64() { return ON }
+    let tenths = p.wp_min_interval * 10 / 60
+    if (p.wp_min_interval * 10 % 60) * 2 >= 60 { tenths += 1 }
+    let minutes = if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+    r.warn(f, i, "CronSchedulesInterval", "Scheduling crons at ${seconds.0} sec ( less than $minutes minutes ) is discouraged.")
+    ON
+}
+
+/// The interval that the callback sets, as text and as a number. The text is empty when it sets none, and
+/// there is no result at all when the interval can't be told.
+priv fn cron_seconds(f: File, callback: Arg) -> Option<(str, f64)> {
+    let a = callback
+    let first = f.first_of(a)
+    if first >= 0 && (f.k(first) == T_ARRAY || f.is_array(first)) { a = f.arg(f.args_of(first, 0), 2, "") ?? return .None }
+    let at = f.next_in(S_CALLBACK_PARTS, a.start, a.end + 1)
+    if at < 0 { return .None }
+    let function: i64 = -1
+    if f.k(at) == T_CLOSURE || f.k(at) == T_FN { function = at }
+    else if f.k(at) == T_ELLIPSIS {
+        let open = f.code_before(at - 1)
+        if f.k(open) == T_OPEN_PARENTHESIS && f.k(f.code_from(at + 1)) == T_CLOSE_PARENTHESIS {
+            let name = f.code_before(open - 1)
+            if name >= 0 && f.k(name) == T_STRING { function = function_named(f, f.string(name)) }
+        }
+    } else { function = function_named(f, unquoted(f.string(at))) }
+    if function < 0 { return .None }
+    let none: (str, f64) = ("", 0.0)
+    if f.scope_opener(function) < 0 || f.scope_closer(function) < 0 { return .Some(none) }
+    let x = f.scope_opener(function)
+    while x <= f.scope_closer(function) && !(f.is_in(x, S_STRING_TOKENS) && unquoted(f.string(x)) == "interval") { x += 1 }
+    if x > f.scope_closer(function) { return .Some(none) }
+    let arrow = f.next_local(set_of([T_DOUBLE_ARROW]), x, f.n, false)
+    if arrow < 0 { return .None }
+    let start = f.next_local(S_EMPTY_TOKENS, arrow + 1, f.n, true)
+    let end = f.next_in(set_of([T_COMMA, T_CLOSE_PARENTHESIS]), start + 1, f.n)
+    let value = ""
+    let open: i64 = 0
+    for y in start..end + 1 {
+        let k = f.k(y)
+        if f.blank(y) { continue }
+        if k == T_NS_SEPARATOR { value.push(" "); continue }
+        if y == end && k == T_COMMA { break }
+        if k == T_LNUMBER || k == T_DNUMBER { value.push(in_decimals(f.string(y)) ?? ""); continue }
+        if k == T_OPEN_PARENTHESIS { open += 1 }
+        if k == T_CLOSE_PARENTHESIS { if open == 0 { continue }; open -= 1 }
+        value.push(f.string(y))
+    }
+    for _ in 0..open { value.push(")") }
+    if whole_value(value) is .Some(n) { return .Some((value, reckon(value)?.1)) }
+    for (name, seconds) in PERIODS { value = value.replace(name, seconds) }
+    for c in bytes_of(value) { if !((c >= '0' && c <= '9') || is_space(c) || c == '(' || c == ')' || c == '+' || c == '*' || c == '/' || c == '-') { return .None } }
+    reckon(value)
+}
+
+// CapitalPDangit
+
+const WORD_PRESS: str = r"(?<![\\/\$@`-])\b(Word[ _-]*Pres+)\b(?![@/`-]|\.(?:org|com|net|test|tv)|[^\s<>'\x22()]*?\.(?:php|js|css|png|j[e]?pg|gif|pot))"
+const S_BEFORE_VALUE: [u64; 4] = set_of([T_CONST, T_SEMICOLON, T_OPEN_TAG, T_CLOSE_TAG, T_OPEN_CURLY_BRACKET])
+
+priv fn misspelled(found: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in found { if x != "WordPress" { out.push(x.clone()) } }
+    out
+}
+
+priv fn misspelled_name(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !low_of(name).contains("word") { return out }
+    for part in name.split("\\") { for m in matches_of(rx(r"(?:^|_)(Word[_]*Pres+)(?:_|$)", true), part) { out.push(m.groups[1].clone()) } }
+    misspelled(out)
+}
+
+pub fn capital_p(f: File, i: i64, mut r: Report) -> i64 {
+    let k = f.k(i)
+    if k == T_ARRAY || k == T_LIST { return if f.paren_closer(i) >= 0 { f.paren_closer(i) } else { ON } }
+    if k == T_OPEN_SHORT_ARRAY || k == T_OPEN_SQUARE_BRACKET { return if f.bracket_closer(i) >= 0 { f.bracket_closer(i) } else { ON } }
+    if k == T_NAMESPACE {
+        for part in (f.declared_namespace(i) ?? "").split("\\") {
+            let bad = misspelled_name(part)
+            if bad.len() > 0 { r.warn(f, i, "MisspelledNamespaceName", "Please spell \"WordPress\" correctly. Found: \"${std.text.join(bad, ", ")}\" as part of the namespace name.") }
+        }
+        return ON
+    }
+    if has(S_OO_SCOPE_TOKENS, k) {
+        let bad = misspelled_name(f.name_of(i))
+        if bad.len() > 0 { r.warn(f, i, "MisspelledClassName", "Please spell \"WordPress\" correctly. Found: \"${std.text.join(bad, ", ")}\" as part of the class/interface/trait/enum name.") }
+        return ON
+    }
+    let near = false
+    let b = f.text(i)
+    if b.len < 8 { return ON }
+    for n in 0..b.len - 7 { if (b[n] == 'w' || b[n] == 'W') && (b[n + 1] == 'o' || b[n + 1] == 'O') && (b[n + 2] == 'r' || b[n + 2] == 'R') && (b[n + 3] == 'd' || b[n + 3] == 'D') { near = true; break } }
+    if !near { return ON }
+    let text = f.string(i)
+    let found = matches_of(rx(WORD_PRESS, true), text)
+    if found.len() == 0 { return ON }
+    if k == T_DOC_COMMENT_STRING || k == T_DOC_COMMENT {
+        let tag = f.prev_in(set_of([T_DOC_COMMENT_TAG, T_DOC_COMMENT_OPEN_TAG]), i - 1, 0)
+        if tag >= 0 && f.is(tag, "@link") { return ON }
+    }
+    if f.call_around(i, Names { lists: 0, more: ["define"] }, true) >= 0 { return ON }
+    let before = f.prev_in(S_BEFORE_VALUE, i - 1, 0)
+    if before > 0 && f.k(before) == T_CONST { return ON }
+    let kept: Vec<str> = []
+    let from: u64 = 0
+    for m in found {
+        let word = m.groups[1].clone()
+        let excused = false
+        for pattern in ["http[s]?://[^\\s<>'\\x22()]*$word", "[a-z]+=(['\\x22])$word\\1", "\\\\'$word\\\\'", "(?:\\?|&amp;|&)[a-z0-9_]+=$word(?:&|$$)"] {
+            if rx(pattern, false).find_at(bytes_of(text), from) is .Some(_) { excused = true; break }
+        }
+        if !excused { kept.push(word) }
+        from = m.end
+    }
+    let bad = misspelled(kept)
+    if bad.len() == 0 { return ON }
+    let code = if has(S_COMMENT_TOKENS, k) { "MisspelledInComment" } else { "MisspelledInText" }
+    r.warn_fix(f, i, code, "Please spell \"WordPress\" correctly. Found ${bad.len()} misspelling(s): ${std.text.join(bad, ", ")}")
+    ON
+}

@@ -1,0 +1,211 @@
+/// The command line, with the names PHP_CodeSniffer gives its options.
+namespace whiff
+
+/// A report and the file it goes to; no file means the screen.
+pub struct Wanted { pub kind: str, pub file: str }
+
+pub struct Options {
+    pub files: Vec<str> = []
+    /// Files that name more files to check, one to a line.
+    pub lists: Vec<str> = []
+    pub standards: Vec<str> = []
+    pub extensions: Vec<str> = ["php", "inc"]
+    pub reports: Vec<Wanted> = []
+    pub ignore: Vec<Pattern> = []
+    /// The rules `--sniffs` and `--exclude` name, in lower case.
+    pub only: Vec<str> = []
+    pub except: Vec<str> = []
+    pub error_severity: i64 = 5
+    pub warning_severity: i64 = 5
+    pub tab_width: i64 = 0
+    pub width: i64 = 80
+    pub sources: bool = false
+    pub colors: bool = false
+    pub annotations: bool = true
+    pub local: bool = false
+    pub parallel: i64 = 0
+    pub basepath: str = ""
+    pub stdin: bool = false
+    pub stdin_path: str = ""
+    pub explain: bool = false
+    pub list_standards: bool = false
+    pub quiet: bool = false
+    pub progress: bool = false
+    /// Leave the exit code at 0 for errors, or for warnings.
+    pub pass_errors: bool = false
+    pub pass_warnings: bool = false
+    /// Run the rules there are when a standard names some that are missing.
+    pub partial: bool = false
+    pub help: bool = false
+    pub version: bool = false
+    /// Folders with more standards.
+    pub installed: Vec<str> = []
+    pub home: str = ""
+    pub cwd: str = "."
+    /// Options that were given on the command line, which a ruleset doesn't change.
+    pub given: Vec<str> = []
+    /// The program that runs PHP, and what it said about the files.
+    pub php: str = "php"
+    pub faults: Vec<Fault> = []
+    /// Settings for the WordPress rules: `minimum_wp_version`, `prefixes` and `text_domain`.
+    pub wordpress: Vec<(str, str)> = []
+}
+
+/// Whether this source may set option `name`: the first one to set it wins.
+priv fn Options.free(mut o: Options, name: str) -> bool {
+    if o.given.contains(name) { return false }
+    o.given.push(name.clone())
+    true
+}
+
+priv fn list_of(v: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in v.split(",") { if p.trim().len() > 0 { out.push(p.trim().clone()) } }
+    out
+}
+
+/// A `<config>` of a ruleset, or a line of PHP_CodeSniffer's own settings file.
+pub fn Options.config(mut o: Options, name: str, value: str, dir: str) {
+    match name {
+        "installed_paths" => { for p in list_of(value) { o.installed.push(join_path(if dir == "" { "." } else { dir }, p)) } },
+        "php_path" => { o.php = value.clone() },
+        "tab_width" => if !o.given.contains("tab-width") { o.tab_width = number(value) },
+        "show_warnings" => if value == "0" && !o.given.contains("warning-severity") { o.warning_severity = 0 },
+        "severity" => {
+            if !o.given.contains("error-severity") { o.error_severity = number(value) }
+            if !o.given.contains("warning-severity") { o.warning_severity = number(value) }
+        },
+        "error_severity" => if !o.given.contains("error-severity") { o.error_severity = number(value) },
+        "warning_severity" => if !o.given.contains("warning-severity") { o.warning_severity = number(value) },
+        "colors" => if !o.given.contains("colors") { o.colors = value == "1" },
+        "show_progress" => if value == "1" { o.progress = true },
+        "report_width" => if !o.given.contains("report-width") { o.width = number(value) },
+        "minimum_wp_version" | "prefixes" | "text_domain" => { o.wordpress.push((name.clone(), value.clone())) },
+        "ignore_errors_on_exit" => { o.pass_errors = value == "1" },
+        "ignore_warnings_on_exit" => { o.pass_warnings = value == "1" },
+        _ => {},
+    }
+}
+
+const FLAGS: [str; 9] = ["help", "version", "colors", "no-colors", "cache", "no-cache", "ignore-annotations", "partial", ""]
+
+priv fn is_flag(name: str) -> bool {
+    for f in FLAGS { if f == name { return true } }
+    false
+}
+
+/// Reads arguments, from the command line or from the `<arg>`s of a ruleset.
+pub fn Options.take(mut o: Options, args: Vec<str>, from_ruleset: bool, dir: str) fails { Trouble } {
+    let skip: u64 = 0
+    for i in 0..args.len() {
+        let a = args[i]
+        if skip > 0 { skip -= 1; continue }
+        if a == "" || a == "--" { continue }
+        if a == "--runtime-set" {
+            if i + 2 >= args.len() { fail Trouble { text: "Setting a runtime config option requires a name and value." } }
+            o.config(args[i + 1], args[i + 2], "")
+            skip = 2
+            continue
+        }
+        if a == "-" { o.stdin = true; continue }
+        if !a.starts_with("-") { o.files.push(a.clone()); continue }
+        if a.starts_with("--") {
+            let body = a[2..(a.len())].clone()
+            let eq = find_in(body, "=") ?? body.len()
+            let name = body[0..(eq)].clone()
+            if eq == body.len() && !is_flag(name) && !from_ruleset { fail Trouble { text: "The option \"--$name\" is not known, or needs a value: --$name=... Run phpwhiff --help." } }
+            let value = if eq < body.len() { body[(eq + 1)..(body.len())].clone() } else { "" }
+            o.long(name, value, from_ruleset, dir)?
+            continue
+        }
+        for c in bytes_of(a)[1..a.len()] {
+            match c {
+                'n' => if o.free("warning-severity") { o.warning_severity = 0 },
+                'w' => if o.free("warning-severity") { o.warning_severity = o.error_severity },
+                's' => if o.free("sources") { o.sources = true },
+                'l' => if o.free("local") { o.local = true },
+                'q' => { o.quiet = true },
+                'e' => { o.explain = true },
+                'h' | '?' => { o.help = true },
+                'p' => { o.progress = true },
+                // A setting of PHP itself follows.
+                'd' => { skip = 1 },
+                'v' | 'm' => {},
+                'i' => { o.list_standards = true },
+                'a' => fail Trouble { text: "The option -${text_of([c])} is not part of phpwhiff." },
+                _ => if !from_ruleset { fail Trouble { text: "The option \"-${text_of([c])}\" is not known. Run phpwhiff --help." } },
+            }
+        }
+    }
+}
+
+priv fn Options.long(mut o: Options, name: str, value: str, from_ruleset: bool, dir: str) fails { Trouble } {
+    let base = if from_ruleset && dir != "" { dir.clone() } else { "." }
+    match name {
+        "help" => { o.help = true },
+        "version" => { o.version = true },
+        "standard" => if o.free("standard") { o.standards = list_of(value) },
+        "extensions" => if o.free("extensions") {
+            o.extensions = []
+            for e in list_of(value) {
+                let slash = find_in(e, "/") ?? e.len()
+                let kind = if slash < e.len() { e[(slash + 1)..(e.len())].lower() } else { "" }
+                let ext = e[0..(slash)].lower()
+                // The original also reads JavaScript and CSS, with rules that aren't here.
+                if ext != "js" && ext != "css" && kind != "js" && kind != "css" { o.extensions.push(ext) }
+            }
+        },
+        "ignore" => if o.free("ignore") { for p in split_patterns(value) { o.ignore.push(Pattern.of(p, false)?) } },
+        "sniffs" => if o.free("sniffs") { o.only = rule_list(value)? },
+        "exclude" => if o.free("exclude") { o.except = rule_list(value)? },
+        "report" => if o.free("report") { for k in list_of(value) { o.reports.push(Wanted { kind: k.lower(), file: "" }) } },
+        "report-file" => if o.free("report-file") {
+            if o.reports.len() == 0 { o.reports.push(Wanted { kind: "full", file: "" }) }
+            for i in 0..o.reports.len() { if o.reports[i].file == "" { o.reports[i].file = join_path(base, value) } }
+        },
+        "report-width" => if o.free("report-width") { o.width = if value == "auto" { 80 } else { number(value) } },
+        "error-severity" => if o.free("error-severity") { o.error_severity = number(value) },
+        "warning-severity" => if o.free("warning-severity") { o.warning_severity = number(value) },
+        "severity" => {
+            if o.free("error-severity") { o.error_severity = number(value) }
+            if o.free("warning-severity") { o.warning_severity = number(value) }
+        },
+        "tab-width" => if o.free("tab-width") { o.tab_width = number(value) },
+        "parallel" => if o.free("parallel") { o.parallel = std.num.max(number(value), 1) },
+        "basepath" => if o.free("basepath") { o.basepath = join_path(base, value) },
+        "file-list" => { o.lists.push(value.clone()) },
+        "stdin-path" => { o.stdin_path = value.clone() },
+        "colors" => if o.free("colors") { o.colors = true },
+        "no-colors" => if o.free("colors") { o.colors = false },
+        "ignore-annotations" => { o.annotations = false },
+        "partial" => { o.partial = true },
+        // A run is quick without a cache.
+        "cache" | "no-cache" => {},
+        "encoding" => if value.lower() != "utf-8" { fail Trouble { text: "phpwhiff reads UTF-8 only, not $value." } },
+        "bootstrap" | "filter" => if value != "" { fail Trouble { text: "The option --$name is not part of phpwhiff." } },
+        _ => {
+            if name.starts_with("report-") {
+                if o.free(name) { o.reports.push(Wanted { kind: name[(7)..(name.len())].lower(), file: join_path(base, value) }) }
+            } else if !from_ruleset { fail Trouble { text: "The option \"--$name\" is not known. Run phpwhiff --help." } }
+        },
+    }
+}
+
+/// Patterns between commas; `\,` is a comma inside one.
+priv fn split_patterns(v: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in v.replace(r"\,", "\u{1}").split(",") {
+        let t = p.trim().clone()
+        if t != "" { out.push(t.replace("\u{1}", r"\,")) }
+    }
+    out
+}
+
+priv fn rule_list(v: str) -> Vec<str> fails { Trouble } {
+    let out: Vec<str> = []
+    for s in list_of(v) {
+        if dots(s) != 2 { fail Trouble { text: "The specified sniff code \"$s\" is invalid; it should look like PSR2.Files.ClosingTag." } }
+        out.push(s.lower())
+    }
+    out
+}

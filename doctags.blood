@@ -1,0 +1,450 @@
+/// The rules about the doc comments of functions and properties.
+namespace whiff
+
+const ALLOWED_TYPES: [str; 9] = ["array", "boolean", "float", "integer", "mixed", "object", "string", "resource", "callable"]
+
+priv fn is_allowed_type(s: str) -> bool {
+    for t in ALLOWED_TYPES { if t == s { return true } }
+    false
+}
+
+/// The name that PHP_CodeSniffer prefers for a type.
+pub fn suggested_type(s: str) -> str {
+    if s == "" || is_allowed_type(s) { return s.clone() }
+    let low = low_of(s)
+    match low {
+        "bool" => return "boolean",
+        "double" | "real" => return "float",
+        "int" => return "integer",
+        "array()" => return "array",
+        _ => {},
+    }
+    if low.contains("array(") {
+        let Some((key, value)) = array_types(s) else { return "array" }
+        let a = suggested_type(key)
+        let b = suggested_type(value)
+        return if b == "" { "array($a)" } else { "array($a => $b)" }
+    }
+    if is_allowed_type(low) { low } else { s.clone() }
+}
+
+/// The two types of `array(key => value)`.
+priv fn array_types(s: str) -> Option<(str, str)> {
+    let b = bytes_of(s)
+    if b.len < 6 || lower_text(b[0..6]) != "array(" { return .None }
+    let n: u64 = 6
+    while n < b.len && is_blank_byte(b[n]) { n += 1 }
+    let from = n
+    while n < b.len && !is_blank_byte(b[n]) && b[n] != '^' && b[n] != '=' && b[n] != '>' { n += 1 }
+    let close: Option<u64> = .None
+    for x in from..b.len { if b[x] == ')' { close = .Some(x) } }
+    let m = n
+    while m < b.len && is_blank_byte(b[m]) { m += 1 }
+    if m + 1 < b.len && b[m] == '=' && b[m + 1] == '>' && close is .Some(end) && end >= m + 2 {
+        let v = m + 2
+        while v < end && is_blank_byte(b[v]) { v += 1 }
+        return .Some((text_of(b[from..n]), text_of(b[v..end])))
+    }
+    if m < b.len && b[m] == ')' { return .Some((text_of(b[from..n]), "")) }
+    while n > from {
+        n -= 1
+        if b[n] == ')' { return .Some((text_of(b[from..n]), "")) }
+    }
+    .None
+}
+
+priv fn is_blank_byte(c: u8) -> bool { is_space(c) || c == 0x0B || c == 0x0C }
+
+/// Where the type at the start of a tag's text ends.
+priv fn type_end(b: [u8], underscore: bool) -> u64 {
+    let n: u64 = 0
+    while true {
+        let x = if n < b.len && b[n] == '|' { n + 1 } else { n }
+        let e = x
+        if b.len >= x + 6 && lower_text(b[x..x + 6]) == "array(" {
+            let y = x + 6
+            while y < b.len && b[y] != ')' { y += 1 }
+            if y < b.len { e = y + 1 }
+        }
+        if e == x {
+            while e < b.len && (is_label_byte(b[e]) || b[e] == '\\' || b[e] == '[' || b[e] == ']' || (underscore && b[e] == '_')) { e += 1 }
+        }
+        if e == x { return n }
+        n = e
+    }
+    n
+}
+
+priv fn is_label_byte(c: u8) -> bool { std.text.is_ascii_alpha(c) || (c >= '0' && c <= '9') }
+
+priv fn suggested_types(s: str) -> str {
+    let out: Vec<str> = []
+    for t in s.split("|") {
+        let name = suggested_type(t)
+        if !out.contains(name) { out.push(name) }
+    }
+    std.text.join(out, "|")
+}
+
+/// A type tag without any text; PHP takes a lone `0` for none.
+priv fn File.tag_text(f: File, tag: i64) -> Option<str> {
+    if f.k(tag + 2) == T_DOC_COMMENT_STRING { .Some(f.string(tag + 2)) } else { .None }
+}
+
+const S_FUNCTION_BEFORE: [u64; 4] = both(S_METHOD_PREFIXES, S_SPACE)
+
+pub fn function_comment(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let scope = f.function(i).scope
+    if (scope == "protected" && p.comment_visibility == "public") || (scope == "private" && p.comment_visibility != "private") { return ON }
+    let end = f.before_declaration(i, S_FUNCTION_BEFORE)
+    if f.k(end) == T_COMMENT {
+        let prev = f.prev_not(S_FUNCTION_BEFORE, end - 1, 0)
+        if prev >= 0 && f.line(prev) == f.line(end) { end = prev }
+    }
+    if f.k(end) != T_DOC_COMMENT_CLOSE_TAG && f.k(end) != T_COMMENT {
+        r.error(f, i, "Missing", "Missing doc comment for function ${f.declared_name(i) ?? ""}()")
+        return ON
+    }
+    if f.k(end) == T_COMMENT {
+        r.error(f, i, "WrongStyle", "You must use \"/**\" style comments for a function comment")
+        return ON
+    }
+    if f.line(end) != f.line(i) - 1 {
+        let x = end + 1
+        while x < i {
+            if f.attribute_closer(x) >= 0 { x = f.attribute_closer(x) + 1; continue }
+            if f.column(x) == 1 && f.k(x) == T_WHITESPACE && f.line(x) != f.line(x + 1) && !f.is_in(x - 1, S_PHPCS_COMMENT_TOKENS) {
+                r.fix(f, x, "SpacingAfter", "There must be no blank lines between the function comment and the declaration")
+                x = f.next_not(S_SPACE, x + 1, f.n)
+            }
+            x += 1
+        }
+    }
+    let start = f.comment_start(end)
+    let tags = f.tags(start)
+    f.empty_sees(tags, end, "function", mut r)
+    if p.skip_inheritdoc && f.inherits_doc(start) { return ON }
+    f.check_return(i, start, tags, p, mut r)
+    f.check_throws(start, tags, mut r)
+    f.check_params(i, start, tags, mut r)
+    ON
+}
+
+priv fn File.empty_sees(f: File, tags: Vec<i64>, end: i64, what: str, mut r: Report) {
+    for tag in tags {
+        if !f.is(tag, "@see") { continue }
+        let text = f.next_kind(T_DOC_COMMENT_STRING, tag, end)
+        if text < 0 || f.line(text) != f.line(tag) { r.error(f, tag, "EmptySees", "Content missing for @see tag in $what comment") }
+    }
+}
+
+const S_BEFORE_TEXT: [u64; 4] = both(S_DOC_GAP, set_of([T_DOC_COMMENT_OPEN_TAG]))
+
+priv fn File.inherits_doc(f: File, start: i64) -> bool {
+    let x = f.next_not(S_BEFORE_TEXT, start, f.comment_end(start) + 1)
+    x >= 0 && lower_text(trim_both(f.text(x))) == "{@inheritdoc}"
+}
+
+const S_GIVES_BACK: [u64; 4] = set_of([T_RETURN, T_YIELD, T_YIELD_FROM])
+
+/// The first statement in the function at `i` that gives something back; its closing brace for none.
+priv fn File.first_return(f: File, i: i64) -> i64 {
+    let end = f.scope_closer(i)
+    let x = i
+    while x < end {
+        if (f.k(x) == T_CLOSURE || f.k(x) == T_ANON_CLASS) && f.scope_closer(x) > x { x = f.scope_closer(x) }
+        else if f.is_in(x, S_GIVES_BACK) { return x }
+        x += 1
+    }
+    end
+}
+
+priv fn File.check_return(f: File, i: i64, start: i64, tags: Vec<i64>, p: Props, mut r: Report) {
+    let tag: i64 = -1
+    for t in tags {
+        if !f.is(t, "@return") { continue }
+        if tag >= 0 { return r.error(f, t, "DuplicateReturn", "Only 1 @return tag is allowed in a function comment") }
+        tag = t
+    }
+    if tag < 0 {
+        if !p.special_methods.contains(f.declared_name(i) ?? "") { r.error(f, f.comment_end(start), "MissingReturn", "Missing @return tag in function comment") }
+        return
+    }
+    let text = f.tag_text(tag) ?? ""
+    if text == "" || text == "0" { return r.error(f, tag, "MissingReturnType", "Return type missing for @return tag in function comment") }
+    let kind = text_of(bytes_of(text)[0..type_end(text, true)])
+    let better = suggested_types(kind)
+    if kind != better { r.fix(f, tag, "InvalidReturn", "Expected \"$better\" but found \"$kind\" for function return type") }
+    let end = f.scope_closer(i)
+    if end < 0 { return }
+    if kind == "void" {
+        let at = f.first_return(i)
+        if at != end && f.k(f.next_not(S_SPACE, at + 1, f.n)) != T_SEMICOLON {
+            r.error(f, tag, "InvalidReturnVoid", "Function return type is void, but function contains return statement")
+        }
+        return
+    }
+    if kind == "mixed" || kind == "never" { return }
+    for t in kind.split("|") { if t == "void" { return } }
+    let at = f.first_return(i)
+    if at == end { r.error(f, tag, "InvalidNoReturn", "Function return type is not void, but function has no return statement") }
+    else if f.k(f.next_not(S_SPACE, at + 1, f.n)) == T_SEMICOLON { r.error(f, at, "InvalidReturnNotVoid", "Function return type is not void, but function is returning void here") }
+}
+
+priv fn File.check_throws(f: File, start: i64, tags: Vec<i64>, mut r: Report) {
+    for n in 0..tags.len() {
+        let tag = tags[n]
+        if !f.is(tag, "@throws") { continue }
+        let text = f.tag_text(tag) ?? ""
+        let b = bytes_of(text)
+        let x: u64 = 0
+        while x < b.len && is_blank_byte(b[x]) { x += 1 }
+        if x == b.len {
+            r.error(f, tag, "InvalidThrows", "Exception type and comment missing for @throws tag in function comment")
+            continue
+        }
+        while x < b.len && !is_blank_byte(b[x]) { x += 1 }
+        if trim_both(b[x..b.len]).len == 0 {
+            r.error(f, tag, "EmptyThrows", "Comment missing for @throws tag in function comment")
+            continue
+        }
+        let all = bytes_with(text_of(b[x..b.len]))
+        let end = if n + 1 < tags.len() { tags[n + 1] } else { f.comment_end(start) }
+        for y in (tag + 3)..std.num.max(end, tag + 3) {
+            if f.k(y) == T_DOC_COMMENT_STRING { all.push_byte(' '); all.push_bytes(f.text(y)) }
+        }
+        let comment = trim_both(all.view_of())
+        if comment[0] >= 'a' && comment[0] <= 'z' { r.error(f, tag + 2, "ThrowsNotCapital", "@throws tag comment must start with a capital letter") }
+        if comment[comment.len - 1] != '.' { r.error(f, tag + 2, "ThrowsNoFullStop", "@throws tag comment must end with a full stop") }
+    }
+}
+
+/// What one `@param` tag says.
+struct ParamTag {
+    tag: i64
+    kind: str = ""
+    kind_space: i64 = 0
+    name: str = ""
+    name_space: i64 = 0
+    comment: str = ""
+}
+
+priv fn File.param_tag(f: File, tag: i64, end: i64, mut r: Report) -> ParamTag {
+    let out = ParamTag { tag }
+    let text = f.tag_text(tag) ?? ""
+    if f.k(tag + 2) != T_DOC_COMMENT_STRING {
+        r.error(f, tag, "MissingParamType", "Missing parameter type")
+        return out
+    }
+    let b = bytes_of(text)
+    let x: u64 = 0
+    while x < b.len && b[x] != '$' && b[x] != '.' && b[x] != '\n' && !(b[x] == '&' && x + 1 < b.len && b[x + 1] == '$') { x += 1 }
+    out.kind = text_of(trim_both(b[0..x]))
+    out.kind_space = x.to_i64() - out.kind.len().to_i64()
+    if b.len > 0 && b[0] == '$' {
+        r.error(f, tag, "MissingParamType", "Missing parameter type")
+        return out
+    }
+    let y = if b.len >= x + 3 && same(b[x..x + 3], "...") { x + 3 } else { x }
+    if !(y < b.len && (b[y] == '$' || b[y] == '&') && y + 1 < b.len && !is_blank_byte(b[y + 1])) {
+        r.error(f, tag, "MissingParamName", "Missing parameter name")
+        return out
+    }
+    while y < b.len && !is_blank_byte(b[y]) { y += 1 }
+    out.name = text_of(b[x..y])
+    if y == b.len {
+        r.error(f, tag, "MissingParamComment", "Missing parameter comment")
+        return out
+    }
+    let z = y
+    while z < b.len && is_blank_byte(b[z]) { z += 1 }
+    out.name_space = (z - y).to_i64()
+    let all = bytes_with(text_of(b[z..b.len]))
+    for t in (tag + 3)..std.num.max(end, tag + 3) {
+        if f.k(t) == T_DOC_COMMENT_STRING { all.push_byte(' '); all.push_bytes(f.text(t)) }
+    }
+    out.comment = text_of(all.view_of())
+    out
+}
+
+/// The type hint that a type in a comment calls for; empty for none.
+priv fn wanted_hint(name: str) -> str {
+    match name {
+        "string" | "float" | "object" | "mixed" => name.clone(),
+        "int" | "integer" => "int",
+        "bool" | "boolean" => "bool",
+        _ => if name.contains("array") || name.ends_with("[]") { "array" } else if name.contains("callable") || name.contains("callback") { "callable" } else if is_allowed_type(name) { "" } else { name.clone() },
+    }
+}
+
+priv fn File.check_params(f: File, i: i64, start: i64, tags: Vec<i64>, mut r: Report) {
+    let found: Vec<ParamTag> = []
+    for n in 0..tags.len() {
+        if !f.is(tags[n], "@param") { continue }
+        found.push(f.param_tag(tags[n], if n + 1 < tags.len() { tags[n + 1] } else { f.comment_end(start) }, mut r))
+    }
+    let widest_kind: i64 = 0
+    let widest_name: i64 = 0
+    for t in found {
+        widest_kind = std.num.max(widest_kind, t.kind.len().to_i64())
+        widest_name = std.num.max(widest_name, t.name.len().to_i64())
+    }
+    let real = f.parameters(i)
+    let names: Vec<str> = []
+    for q in real { names.push(if q.variadic { "...${f.string(q.token)}" } else { f.string(q.token) }) }
+    let named: Vec<str> = []
+    for n in 0..found.len() {
+        let t = found[n]
+        if t.kind == "" { continue }
+        let parts = t.kind.split("|")
+        let better: Vec<str> = []
+        for part in parts {
+            if part == "" { continue }
+            let name = suggested_type(if part.starts_with("?") { part[1..].clone() } else { part.clone() })
+            better.push(name.clone())
+            if parts.len() > 1 { continue }
+            let want = wanted_hint(name)
+            if n >= real.len() { continue }
+            let hint = real[n].hint
+            if want != "" && t.name != "" {
+                if hint == "" {
+                    let scalar = want == "string" || want == "int" || want == "float" || want == "bool"
+                    r.error(f, i, if scalar { "ScalarTypeHintMissing" } else { "TypeHintMissing" }, "Type hint \"$want\" missing for ${t.name}")
+                } else {
+                    let tail = if hint.len() < want.len() { text_of(bytes_of(want)[want.len() - hint.len()..want.len()]) } else { want.clone() }
+                    if hint != tail && hint != "?$tail" { r.error(f, i, "IncorrectTypeHint", "Expected type hint \"$want\"; found \"$hint\" for ${t.name}") }
+                }
+            } else if want == "" && hint != "" { r.error(f, i, "InvalidTypeHint", "Unknown type hint \"$hint\" found for ${t.name}") }
+        }
+        let all = std.text.join(better, "|")
+        if t.kind != all { r.fix(f, t.tag, "IncorrectParamVarName", "Expected \"$all\" but found \"${t.kind}\" for parameter type") }
+        if t.name == "" { continue }
+        let kind_gap = widest_kind - t.kind.len().to_i64() + 1
+        if t.kind_space != kind_gap { r.fix(f, t.tag, "SpacingAfterParamType", "Expected $kind_gap spaces after parameter type; ${t.kind_space} found") }
+        let name = t.name.clone()
+        if n < real.len() {
+            if name.starts_with("&") {
+                name = name[1..].clone()
+                if !real[n].by_ref && names[n] == name { r.error(f, t.tag, "ParamNameUnexpectedAmpersandPrefix", "Doc comment for parameter $name is prefixed with \"&\" but parameter is not passed by reference") }
+            }
+            if names[n] != name {
+                if low_of(names[n]) == low_of(name) { r.error(f, t.tag, "ParamNameNoCaseMatch", "Doc comment for parameter $name does not match case of actual variable name ${names[n]}") }
+                else { r.error(f, t.tag, "ParamNameNoMatch", "Doc comment for parameter $name does not match actual variable name ${names[n]}") }
+            }
+        } else if !name.ends_with(",...") { r.error(f, t.tag, "ExtraParamComment", "Superfluous parameter comment") }
+        named.push(name)
+        if t.comment == "" { continue }
+        let name_gap = widest_name - t.name.len().to_i64() + 1
+        if t.name_space != name_gap { r.fix(f, t.tag, "SpacingAfterParamName", "Expected $name_gap spaces after parameter name; ${t.name_space} found") }
+        let c = bytes_of(t.comment)
+        if is_utf8(c) && (starts_small(c) || !starts_with_letter(c)) { r.error(f, t.tag, "ParamCommentNotCapital", "Parameter comment must start with a capital letter") }
+        if c[c.len - 1] != '.' { r.error(f, t.tag, "ParamCommentFullStop", "Parameter comment must end with a full stop") }
+    }
+    for name in names { if !named.contains(name) { r.error(f, start, "MissingParamTag", "Doc comment for parameter \"$name\" missing") } }
+}
+
+const S_THROWS: [u64; 4] = set_of([T_THROW, T_ANON_CLASS, T_CLOSURE])
+const S_NAME: [u64; 4] = set_of([T_NS_SEPARATOR, T_STRING])
+
+pub fn throw_tags(f: File, i: i64, mut r: Report) -> i64 {
+    let end = f.scope_closer(i)
+    if end < 0 { return ON }
+    let doc = f.before_declaration(i, S_FUNCTION_BEFORE)
+    if f.k(doc) != T_DOC_COMMENT_CLOSE_TAG { return ON }
+    let thrown: Vec<str> = []
+    let any = false
+    let unknown: u64 = 0
+    let x = f.next_in(S_THROWS, i + 1, end)
+    while x >= 0 {
+        if f.k(x) != T_THROW { x = f.next_in(S_THROWS, std.num.max(f.scope_closer(x), x) + 1, end); continue }
+        any = true
+        let next = f.code_from(x + 1)
+        let k = f.k(next)
+        if k == T_NEW || k == T_NS_SEPARATOR || k == T_STRING {
+            let from = if k == T_NEW { f.next_local(S_NAME, x, end, false) } else { next }
+            if from >= 0 {
+                let to = f.next_local(S_NAME, from + 1, end, true)
+                let name = if to < 0 { f.string(from) } else { f.join(from, to - from) }
+                if !thrown.contains(name) { thrown.push(name) }
+            }
+        } else if k == T_VARIABLE {
+            let catch_ = f.prev_kind(T_CATCH, x, f.scope_opener(i))
+            if catch_ >= 0 {
+                let open = f.paren_opener(catch_)
+                let caught = f.prev_kind(T_VARIABLE, f.paren_closer(catch_) - 1, open)
+                if caught >= 0 && f.is(caught, f.string(next)) {
+                    for part in f.join(open + 1, caught - open - 1).split("|") {
+                        let name = text_of(trim_both(part))
+                        if !thrown.contains(name) { thrown.push(name) }
+                    }
+                }
+            }
+        } else { unknown += 1 }
+        x = f.next_in(S_THROWS, x + 1, end)
+    }
+    if !any { return ON }
+    let named: Vec<str> = []
+    for tag in f.tags(f.comment_start(doc)) {
+        if !f.is(tag, "@throws") { continue }
+        if f.tag_text(tag) is .Some(text) {
+            let name = text.split(" ")[0].clone()
+            if !named.contains(name) { named.push(name) }
+        }
+    }
+    if named.len() == 0 {
+        r.error(f, doc, "Missing", "Missing @throws tag in function comment")
+        return ON
+    }
+    if thrown.len() == 0 { return ON }
+    if thrown.len() + unknown != named.len() {
+        r.error(f, doc, "WrongNumber", "Expected ${thrown.len() + unknown} @throws tag(s) in function comment; ${named.len()} found")
+        return ON
+    }
+    for name in thrown {
+        let known = false
+        for t in named { if t.ends_with(name) { known = true } }
+        if !known { r.error(f, doc, "Missing", "Missing @throws tag for \"$name\" exception") }
+    }
+    ON
+}
+
+const S_PROPERTY_BEFORE: [u64; 4] = both(S_SCOPE_MODIFIERS, set_of([
+    T_VAR, T_STATIC, T_READONLY, T_FINAL, T_ABSTRACT, T_WHITESPACE, T_STRING, T_NS_SEPARATOR, T_NAMESPACE, T_NULLABLE, T_TYPE_UNION,
+    T_TYPE_INTERSECTION, T_TYPE_OPEN_PARENTHESIS, T_TYPE_CLOSE_PARENTHESIS, T_NULL, T_TRUE, T_FALSE, T_SELF, T_PARENT,
+]))
+
+pub fn variable_comment(f: File, i: i64, mut r: Report) -> i64 {
+    if f.k(i) != T_VARIABLE || !f.is_member(i) { return ON }
+    let end = f.before_declaration(i, S_PROPERTY_BEFORE)
+    if f.k(end) != T_DOC_COMMENT_CLOSE_TAG && f.k(end) != T_COMMENT {
+        r.error(f, i, "Missing", "Missing member variable doc comment")
+        return ON
+    }
+    if f.k(end) == T_COMMENT {
+        r.error(f, i, "WrongStyle", "You must use \"/**\" style comments for a member variable comment")
+        return ON
+    }
+    let tags = f.tags(f.comment_start(end))
+    let of: i64 = -1
+    for tag in tags {
+        if f.is(tag, "@var") {
+            if of >= 0 { r.error(f, tag, "DuplicateVar", "Only one @var tag is allowed in a member variable comment") } else { of = tag }
+        } else if f.is(tag, "@see") { f.empty_sees([tag], end, "member variable", mut r) }
+        else { r.warn(f, tag, "TagNotAllowed", "${f.string(tag)} tag is not allowed in member variable comment") }
+    }
+    if of < 0 {
+        r.error(f, end, "MissingVar", "Missing @var tag in member variable comment")
+        return ON
+    }
+    if of != tags[0] { r.error(f, of, "VarOrder", "The @var tag must be the first tag in a member variable comment") }
+    let text = f.next_kind(T_DOC_COMMENT_STRING, of, end)
+    if text < 0 || f.line(text) != f.line(of) {
+        r.error(f, of, "EmptyVar", "Content missing for @var tag in member variable comment")
+        return ON
+    }
+    let b = f.text(of + 2)
+    let kind = text_of(b[0..type_end(b, false)])
+    let better = suggested_types(kind)
+    if kind != better { r.fix(f, of, "IncorrectVarType", "Expected \"$better\" but found \"$kind\" for @var tag in member variable comment") }
+    ON
+}

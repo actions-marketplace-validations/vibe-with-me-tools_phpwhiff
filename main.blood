@@ -1,0 +1,240 @@
+/// `phpwhiff`: the command line.
+namespace whiff
+
+const HELP: str = r#"phpwhiff checks PHP code against a coding standard, with the rules, options and
+reports of PHP_CodeSniffer.
+
+Usage: phpwhiff [options] <file or folder> ...
+
+  --standard=<name>        PSR1, PSR2, PSR12, WordPress, or the path of a ruleset file
+                           (default: phpcs.xml here or in a folder above, else PSR12)
+  --report=<name>          full, summary, source, json, checkstyle, junit, csv, emacs
+  --report-file=<path>     write the report to a file
+  --report-<name>=<path>   write one report to a file; can be given more than once
+  --report-width=<n>       how wide the full report may be (default 80)
+  -s                       show the code of the rule behind each message
+  -n                       show errors only, no warnings
+  -l                       check the files of a folder, but not of folders inside it
+  -p                       show one sign for each checked file
+  -e                       list the rules of the standard and stop
+  -i                       list the standards there are and stop
+  --extensions=<list>      file endings to check (default php,inc)
+  --ignore=<patterns>      skip paths that match, such as */vendor/*
+  --sniffs=<list>          run only these rules
+  --exclude=<list>         run all but these rules
+  --severity=<n>           lowest severity to show; also --error-severity, --warning-severity
+  --tab-width=<n>          how many columns a tab counts for
+  --parallel=<n>           how many files to check at once (default: one per core)
+  --basepath=<path>        take this off the front of the paths in a report
+  --ignore-annotations     do not heed phpcs: comments
+  --stdin-path=<path>      the name to give to code read from standard input
+  --colors, --no-colors    color the report or not
+  --partial                run even if the standard has rules that phpwhiff lacks
+  -                        read the code from standard input
+  --version, -h, --help
+
+Exit code: 0 clean, 1 problems found, 2 some of them phpcbf can fix, 3 the run failed.
+"#
+
+const VERSION: str = "0.2.0"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    try {
+        if args.len() > 0 && args[0] == "--dump" { return dump_files(args.view_of()[1..])? }
+        provide { std.tasks.Tasks = std.tasks.PoolTasks } { run(args)? }
+    } catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("phpwhiff: $path: $kind"); 3 },
+        Trouble { text } => { std.sys.Stdio.eprintln("phpwhiff: $text"); 3 },
+    }
+}
+
+/// Prints the tokens of each file, for the comparison with the original's.
+priv fn dump_files(paths: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for path in paths {
+        let out = std.bytes.Bytes.new()
+        let src = std.sys.Fs.read(path)?
+        try { File.parse(path, src, 4, true)?.dump(mut out) } catch { TooDeep {} => { out.push_str("== $path\ntoo deep\n") } }
+        std.sys.Stdio.write_out(out)?
+    }
+    0
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Trouble } {
+    let began = std.perf.now_ns()
+    let o = Options { home: std.sys.Env.var("HOME") ?? "" }
+    // The folder can be gone while a shell is still in it; full paths work all the same.
+    o.cwd = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => "/" }
+    o.take(args, false, "")?
+    if o.help { std.sys.Stdio.write_out(HELP)?; return 0 }
+    if o.version {
+        std.sys.Stdio.write_out("phpwhiff $VERSION, with the rules of PHP_CodeSniffer $ORIGINAL\n")?
+        return 0
+    }
+    find_installed(mut o)
+    if o.standards.len() == 0 { o.standards = [default_standard(o.cwd)] }
+    if o.list_standards {
+        let names: Vec<str> = ["PSR1", "PSR2", "PSR12", "WordPress", "WordPress-Core", "WordPress-Docs", "WordPress-Extra"]
+        let more: Vec<str> = []
+        for dir in o.installed {
+            if std.sys.Fs.exists("$dir/ruleset.xml")? { more.push(dir[((last_of(dir, "/") ?? 0) + 1)..].clone()) }
+            for e in std.sys.Fs.list(dir)? { if !e.name.starts_with(".") && std.sys.Fs.exists("$dir/${e.name}/ruleset.xml")? { more.push(e.name.clone()) } }
+        }
+        for x in more { if !names.contains(x) { names.push(x.clone()) } }
+        let last = names.len() - 1
+        std.sys.Stdio.write_out("The installed coding standards are ${std.text.join(names.view_of()[0..last].to_vec(), ", ")} and ${names[last]}\n")?
+        return 0
+    }
+    if o.explain {
+        for s in o.standards.clone() {
+            let rules = Rules.new()
+            let names = rules.standard(s, mut o)?
+            rules.finish(names, o)?
+            explain(rules)?
+        }
+        return 0
+    }
+    let rules = Rules.new()
+    let names: Vec<str> = []
+    for s in o.standards.clone() { for n in rules.standard(s, mut o)? { names.push(n.clone()) } }
+    rules.finish(names, o)?
+    if rules.missing.len() > 0 {
+        let list = std.text.join(rules.missing, "\n  ")
+        let what = "${rules.missing.len()} of the ${rules.missing.len() + rules.on.len()} rules of ${rules.name} are not in phpwhiff yet:\n  $list"
+        if !o.partial { fail Trouble { text: "$what\nNothing was checked. Add --partial to run the other ${rules.on.len()}." } }
+        if !o.quiet { std.sys.Stdio.eprintln("phpwhiff: $what\nThey were not run.") }
+    }
+    if rules.on.len() == 0 { fail Trouble { text: "No sniffs were registered." } }
+    for list in o.lists {
+        for line in text_of(std.sys.Fs.read(list)?).split("\n") { if line.trim() != "" { o.files.push(line.trim().clone()) } }
+    }
+    let results: Vec<Result> = []
+    let src = std.bytes.Bytes.new()
+    if o.stdin || (o.files.len() == 0 && !std.sys.Stdio.is_tty(0)) {
+        while std.sys.Stdio.read_in(mut src)? > 0 {}
+        if src.view_of().len > 0 { o.stdin = true }
+    }
+    if o.stdin {
+        if checks_syntax(rules) { o.note(lint_text(o.php, if o.stdin_path == "" { "STDIN" } else { o.stdin_path }, src.view_of())) }
+        results.push(check_source(if o.stdin_path == "" { "STDIN" } else { o.stdin_path }, src.view_of().to_vec(), rules, o))
+    } else {
+        if o.files.len() == 0 { fail Trouble { text: "You must supply at least one file or directory to process. Run phpwhiff --help." } }
+        let files = find_files(rules, o)?
+        if checks_syntax(rules) { o.note(lint_files(o.php, files, if o.parallel > 0 { o.parallel.to_u64() } else { 8 })) }
+        results = check_files(files, rules, o)
+    }
+    if o.basepath != "" {
+        let base = "${std.sys.Fs.resolve(o.basepath)?}/"
+        for i in 0..results.len() { if results[i].path.starts_with(base) { results[i].path = results[i].path[base.len()..].clone() } }
+    }
+    if o.progress { show_progress(results, o)? }
+    let ms = (std.perf.now_ns() - began) / 1000000
+    let memory = (std.perf.peak_rss_bytes() ?? 0) / 1048576
+    let time = "Time: ${if ms < 1000 { "${ms}ms" } else { seconds(ms) }}; Memory: ${memory}MB\n\n"
+    let on_screen = o.reports.len() == 0
+    for w in o.reports { if w.file == "" { on_screen = true } }
+    if o.reports.len() == 0 { o.reports.push(Wanted { kind: "full", file: "" }) }
+    for w in o.reports {
+        if make_report(w.kind, results, o, if w.file == "" { time } else { "" }) is .Some(text) {
+            if o.colors && w.file == "" { std.sys.Stdio.write_out(text)? } else {
+                let plain = plain_text(text.view_of())
+                if w.file == "" { std.sys.Stdio.write_out(plain)? } else { std.sys.Fs.write(w.file, plain.view_of().to_vec())? }
+            }
+        } else { fail Trouble { text: "There is no report called \"${w.kind}\". Run phpwhiff --help." } }
+    }
+    let t = add_up(results)
+    if !on_screen || (o.progress && t.errors + t.warnings == 0) { std.sys.Stdio.write_out(time)? }
+    if o.pass_errors && (o.pass_warnings || t.warnings == 0) { return 0 }
+    if o.pass_warnings && t.errors == 0 { return 0 }
+    if t.errors + t.warnings == 0 { 0 } else if t.fixable == 0 { 1 } else { 2 }
+}
+
+/// One sign for each file: E for errors, W for warnings, S for a skipped file and a dot for a clean one.
+priv fn checks_syntax(r: Rules) -> bool {
+    for n in r.on { if RULE_NAMES[n.to_u64()] == SYNTAX { return true } }
+    false
+}
+
+/// Keeps what PHP said; without PHP the syntax goes unchecked, which the original keeps to itself.
+priv fn Options.note(mut o: Options, faults: Option<Vec<Fault>>) needs { std.sys.Stdio } {
+    if faults is .Some(x) { o.faults = x.clone() } else if !o.quiet { std.sys.Stdio.eprintln("phpwhiff: PHP was not found, so $SYNTAX did not check anything.") }
+}
+
+priv fn show_progress(results: [Result], o: Options) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let total = results.len
+    for i in 0..total {
+        let r = results[i]
+        let (sign, color) = if r.ignored { ("S", "") }
+            else if r.errors > 0 { ("E", if r.fixable > 0 { "\u{1b}[32m" } else { "\u{1b}[31m" }) }
+            else if r.warnings > 0 { ("W", if r.fixable > 0 { "\u{1b}[32m" } else { "\u{1b}[33m" }) }
+            else { (".", "") }
+        if o.colors && color != "" { out.push_str("$color$sign\u{1b}[0m") } else { out.push_str(sign) }
+        let n = i + 1
+        if n != total && n % 60 != 0 { continue }
+        let gap = "$total".len() - "$n".len() + if n == total && total > 60 && n % 60 != 0 { 60 - total % 60 } else { 0 }
+        for _k in 0..gap { out.push_str(" ") }
+        out.push_str(" $n / $total (${(n * 200 + total) / (total * 2)}%)\n")
+    }
+    out.push_str("\n\n")
+    std.sys.Stdio.write_out(out)?
+}
+
+priv fn seconds(ms: u64) -> str {
+    let s = ms % 60000
+    let part = "${s / 1000}.${s % 1000 / 100}${s % 100 / 10} secs"
+    if ms < 60000 { part } else { "${ms / 60000} mins, $part" }
+}
+
+/// The ruleset file here or in the nearest folder above; PSR12 for none.
+priv fn default_standard(from: str) -> str needs { std.sys.Fs } {
+    let dir = from.clone()
+    while true {
+        for name in [".phpcs.xml", "phpcs.xml", ".phpcs.xml.dist", "phpcs.xml.dist"] { if exists("$dir/$name") { return "$dir/$name" } }
+        if dir == "" || dir == "/" { return "PSR12" }
+        dir = dir_of(dir)
+    }
+    "PSR12"
+}
+
+/// Finds the standards that Composer has registered with PHP_CodeSniffer for this project.
+priv fn find_installed(mut o: Options) needs { std.sys.Fs } {
+    let dir = o.cwd.clone()
+    while true {
+        let place = "$dir/vendor/squizlabs/php_codesniffer"
+        if exists("$place/CodeSniffer.conf") {
+            let text = try { std.sys.Fs.read("$place/CodeSniffer.conf")? } catch { std.sys.IoError { .. } => [] }
+            // The file is a PHP array: 'name' => 'value' pairs.
+            let parts = text_of(text).split("'")
+            let i: u64 = 1
+            while i + 2 < parts.len() { o.config(parts[i], parts[i + 2], place); i += 4 }
+            return
+        }
+        if dir == "" || dir == "/" { return }
+        dir = dir_of(dir)
+    }
+}
+
+priv fn explain(r: Rules) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let all = r.missing.clone()
+    for n in r.on { all.push(RULE_NAMES[n.to_u64()].clone()) }
+    all.sort_by { a, b => natural_order(a.lower(), b.lower()) }
+    out.push_str("\nThe ${r.name} standard contains ${all.len()} sniff${if all.len() == 1 { "" } else { "s" }}\n")
+    let last = ""
+    for i in 0..all.len() {
+        let standard = all[i].split(".")[0].clone()
+        if standard != last {
+            let count: u64 = 0
+            for n in all { if n.starts_with("$standard.") { count += 1 } }
+            let title = "$standard ($count sniff${if count == 1 { "" } else { "s" }})"
+            out.push_str("\n$title\n")
+            for _c in bytes_of(title) { out.push_byte('-') }
+            out.push_str("\n")
+            last = standard
+        }
+        out.push_str("  ${all[i]}${if r.missing.contains(all[i]) { "  (not in phpwhiff yet)" } else { "" }}\n")
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

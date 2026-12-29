@@ -1,0 +1,473 @@
+/// The WordPress rules about security. A port of WordPressCS (MIT licence).
+/// Copyright (c) 2009 John Godley and contributors
+namespace whiff
+
+// Cleaning what comes in
+
+struct Cleaning { done: bool, unslashed: bool }
+
+/// Whether the variable at `i` is cleaned by what is around it, and whether slashes are taken out first.
+priv fn cleaning(f: File, i: i64, p: Props, r: Report) -> Cleaning {
+    if f.in_unset(i) || f.is_cast_safe(i) { return Cleaning { done: true, unslashed: true } }
+    if !f.nested(i) { return Cleaning { done: false, unslashed: false } }
+    let custom = own_list(p.wp_sanitizing, r)
+    let custom_both = own_list(p.wp_unslash_sanitizing, r)
+    let more = lowered(custom)
+    for x in custom_both { more.push(low_of(x)) }
+    let cleaners = Names { lists: W_SANITIZING | W_UNSLASH_SANITIZING | W_WALKING, more: more.clone() }
+    let call = f.call_around(i, Names { lists: cleaners.lists | W_UNSLASHING, more }, false)
+    if call < 0 { return Cleaning { done: false, unslashed: false } }
+    let unslashed = false
+    if on_list(f.string(call), W_UNSLASHING) {
+        unslashed = true
+        call = f.call_around(call, cleaners, false)
+        if call < 0 { return Cleaning { done: false, unslashed: true } }
+    }
+    let name = f.string(call)
+    if on_list(name, W_WALKING) {
+        if f.callback_of(call) is .Some(a) {
+            let first = f.first_of(a)
+            if first >= 0 && f.k(first) == T_CONSTANT_ENCAPSED_STRING { name = unquoted(f.string(first)) }
+        }
+    }
+    let both = Names { lists: W_UNSLASH_SANITIZING, more: custom_both }
+    let does_both = both.has(name)
+    let one = Names { lists: W_SANITIZING, more: custom }
+    Cleaning { done: does_both || one.has(name), unslashed: unslashed || does_both }
+}
+
+const S_ASKS: [u64; 4] = set_of([T_ISSET, T_EMPTY, T_STRING, T_COALESCE, T_COALESCE_EQUAL])
+
+priv fn bare_keys(keys: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keys { out.push(unquoted(k)) }
+    out
+}
+
+/// Whether `found` starts with all of `wanted`.
+priv fn covers_keys(wanted: Vec<str>, found: Vec<str>) -> bool {
+    if found.len() < wanted.len() { return false }
+    for n in 0..wanted.len() { if wanted[n] != found[n] { return false } }
+    true
+}
+
+/// Whether the code before the variable at `i` asks if it has these keys.
+priv fn is_validated(f: File, i: i64, keys: Vec<str>, inside: bool) -> bool {
+    let start: i64 = 0
+    let end = i
+    if inside {
+        let c = f.inner_cond(i)
+        if c < 0 || f.paren_opener(c) < 0 { return false }
+        start = f.paren_opener(c)
+        end = f.paren_closer(c)
+    } else {
+        let function = f.last_condition_in(i, set_of([T_FUNCTION, T_CLOSURE]))
+        if function >= 0 { start = f.scope_opener(function) }
+    }
+    let wanted = bare_keys(keys)
+    let variable = f.text(i)
+    let x = start
+    while x + 1 < end {
+        x += 1
+        if f.is_in(x, S_CLOSED_SCOPES) && f.scope_closer(x) >= 0 { x = f.scope_closer(x); continue }
+        if f.k(x) == T_FN && f.scope_closer(x) >= 0 && f.scope_closer(x) < end { x = f.scope_closer(x); continue }
+        if !f.is_in(x, S_ASKS) { continue }
+        if f.k(x) == T_ISSET || f.k(x) == T_EMPTY {
+            let open = f.code_from(x + 1)
+            if open < 0 || f.k(open) != T_OPEN_PARENTHESIS || f.paren_closer(open) < 0 { continue }
+            let close = f.paren_closer(open)
+            for v in (open + 1)..close {
+                if f.k(v) == T_VARIABLE && f.is(v, text_of(variable)) && covers_keys(wanted, bare_keys(f.keys_after(v))) { return true }
+            }
+            // The original goes on after the closing parenthesis.
+            x = close
+            continue
+        }
+        if f.k(x) == T_STRING {
+            if !on_list(f.string(x), W_KEY_EXISTS) || f.k(f.code_from(x + 1)) != T_OPEN_PARENTHESIS || f.in_attribute(x) || f.after_object(x) || f.is_namespaced(x) { continue }
+            let args = f.args_of(x, 0)
+            let a = f.arg(args, 2, "array") ?? continue
+            let first = f.first_of(a)
+            if first < 0 || f.k(first) != T_VARIABLE || !f.is(first, text_of(variable)) { continue }
+            let found = bare_keys(f.keys_after(first))
+            if covers_keys(wanted, found) { return true }
+            if f.arg(args, 1, "key") is .Some(key) {
+                if found.len() + 1 == wanted.len() && covers_keys(found, wanted) && unquoted(f.args_text(key, false)) == wanted[wanted.len() - 1] { return true }
+            }
+            continue
+        }
+        let prev = f.code_before(x - 1)
+        while prev > start && f.k(prev) == T_CLOSE_SQUARE_BRACKET && f.bracket_opener(prev) >= 0 { prev = f.code_before(f.bracket_opener(prev) - 1) }
+        if f.k(prev) == T_VARIABLE && f.is(prev, text_of(variable)) && covers_keys(wanted, bare_keys(f.keys_after(prev))) { return true }
+    }
+    false
+}
+
+priv fn with_keys(name: str, keys: Vec<str>) -> str { "$name[${std.text.join(keys, "][")}]" }
+
+pub fn validated_input(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    if f.k(i) != T_VARIABLE {
+        if find_in(f.text(i), "_") is .None { return ON }
+        for e in split_embeds(f.string(i)).0 {
+            let b = bytes_of(e.text)
+            let n: u64 = 0
+            let signs: Vec<u8> = ['{', '$', '{', '(']
+            for c in signs { if n < b.len && b[n] == c { n += 1 } }
+            let end = n
+            while end < b.len && has(S_WORD_BYTES_AND, b[end]) { end += 1 }
+            let name = text_of(b[n..end])
+            if name != "GLOBALS" && is_superglobal(name) {
+                r.error(f, i, "InputNotValidatedNotSanitized", "Detected usage of a non-sanitized, non-validated input variable $name: ${f.string(i)}")
+            }
+        }
+        return ON
+    }
+    if f.text(i).len < 5 || f.text(i)[1] != '_' { return ON }
+    let name = f.string(i)
+    if !is_superglobal(text_of(f.text(i)[1..f.text(i).len])) || f.in_unset(i) || f.is_assigned(i, true) || f.in_isset(i) { return ON }
+    let keys = f.keys_after(i)
+    if keys.len() == 0 { return ON }
+    let whole = with_keys(name, keys)
+    let next = f.code_from(i + 1)
+    while f.k(next) == T_OPEN_SQUARE_BRACKET && f.bracket_closer(next) >= 0 { next = f.code_from(f.bracket_closer(next) + 1) }
+    if f.k(next) != T_COALESCE && !is_validated(f, i, keys, p.wp_validated_in_scope) {
+        r.error(f, i, "InputNotValidated", "Detected usage of a possibly undefined superglobal array index: $whole. Check that the array index exists before using it.")
+    }
+    if f.in_type_test(i) || f.is_compared(i, false) || f.in_array_comparison(i) { return ON }
+    let c = cleaning(f, i, p, r)
+    let slashed = match name { "$$_COOKIE" | "$$_GET" | "$$_POST" | "$$_REQUEST" | "$$_SERVER" => true, _ => false }
+    if slashed && !c.unslashed { r.error(f, i, "MissingUnslash", "$whole not unslashed before sanitization. Use wp_unslash() or similar") }
+    if !c.done { r.error(f, i, "InputNotSanitized", "Detected usage of a non-sanitized input variable: $whole") }
+    ON
+}
+
+const S_WORD_BYTES_AND: [u64; 4] = [0x3ff000000000000, 0x7fffffe87fffffe, 0xffffffffffffffff, 0xffffffffffffffff]
+
+// Nonces
+
+pub fn nonce(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    if f.k(i) != T_VARIABLE { return if f.list_ends(i, false) is .Some((_, close)) { close } else { ON } }
+    let t = f.text(i)
+    if t.len < 5 || t[1] != '_' { return ON }
+    let error = match text_of(t) { "$$_POST" | "$$_FILES" => true, "$$_GET" | "$$_REQUEST" => false, _ => return ON }
+    if f.is_property(i) { return ON }
+    let start: i64 = 0
+    let function = f.last_condition_in(i, set_of([T_FUNCTION, T_CLOSURE]))
+    if function >= 0 { start = f.scope_opener(function) }
+    let checks = Names { lists: W_NONCE, more: lowered(p.wp_nonce_functions) }
+    let around = f.call_around(i, checks, false)
+    if around >= 0 { note_nonce(start, i, around, mut r); return ON }
+    if f.in_unset(i) || f.is_assigned(i, false) { return ON }
+    let c = cleaning(f, i, p, r)
+    let only_cleaned = c.done && (!f.nested(i) || (!f.is_cast_safe(i) && f.inner_paren(i) == f.outer_paren(i)))
+    let later = f.in_isset(i) || f.in_type_test(i) || f.is_compared(i, true) || f.is_assigned(i, true) || f.in_array_comparison(i)
+        || f.call_around(i, Names { lists: W_UNSLASHING }, false) >= 0 || only_cleaned
+    if has_nonce(f, i, start, later, checks, mut r) { return ON }
+    r.tell(f, i, error, if error { "Missing" } else { "Recommended" }, "Processing form data without nonce verification.")
+    ON
+}
+
+priv fn note_nonce(scope: i64, end: i64, at: i64, mut r: Report) {
+    for n in 0..r.nonces.len() {
+        if r.nonces[n].scope != scope { continue }
+        r.nonces[n].end = std.num.max(end, r.nonces[n].end)
+        r.nonces[n].at = at
+        return
+    }
+    r.nonces.push(Nonce { scope, end, at })
+}
+
+/// Whether the scope checks a nonce: before `i`, or anywhere when `later` is on.
+priv fn has_nonce(f: File, i: i64, start: i64, later: bool, checks: Names, mut r: Report) -> bool {
+    let end = if !later { i } else if start == 0 { f.n } else { f.scope_closer(start) }
+    let from = start
+    let seen: i64 = 0
+    for n in r.nonces {
+        if n.scope != start { continue }
+        if n.at >= 0 { return later || n.at < i }
+        seen = n.end
+    }
+    if end <= seen { return false }
+    if seen > start { from = seen }
+    let x = from
+    while x < end {
+        if f.is_in(x, S_CLOSED_SCOPES) || f.k(x) == T_FN { if f.scope_closer(x) >= 0 { x = f.scope_closer(x) } }
+        else if f.k(x) == T_STRING && checks.has(f.string(x)) && !f.after_object(x) && !f.is_namespaced(x) {
+            note_nonce(start, end, x, mut r)
+            return true
+        }
+        x += 1
+    }
+    note_nonce(start, end, -1, mut r)
+    false
+}
+
+pub fn plugin_menu_slug(f: File, i: i64, mut r: Report) -> i64 {
+    let args = r.call_args(f, i, W_MENU)
+    if args.len() == 0 { return ON }
+    let deeper = f.is_ci(i, "add_submenu_page")
+    if deeper { slug_with_path(f, f.arg(args, 1, "parent_slug"), mut r) }
+    slug_with_path(f, f.arg(args, if deeper { 5 } else { 4 }, "menu_slug"), mut r)
+    ON
+}
+
+priv fn slug_with_path(f: File, a: Option<Arg>, mut r: Report) {
+    if a is .Some(x) {
+        let at = f.next_kind(T_FILE, x.start, x.end + 1)
+        if at >= 0 { r.warn(f, at, "Using__FILE__", "Using __FILE__ for menu slugs risks exposing filesystem structure.") }
+    }
+}
+
+// Escaping what goes out
+
+const S_SAFE_OUTPUT: [u64; 4] = both(both(both(S_COMPARISON_TOKENS, S_OPERATORS), both(S_BOOLEAN_OPERATORS, S_STEPS)), set_of([
+    T_LNUMBER, T_DNUMBER, T_TRUE, T_FALSE, T_NULL, T_CONSTANT_ENCAPSED_STRING, T_START_NOWDOC, T_NOWDOC, T_END_NOWDOC, T_BOOLEAN_NOT,
+]))
+const S_PASSED_OVER: [u64; 4] = both(both(S_EMPTY_TOKENS, S_MAGIC_CONSTANTS), set_of([T_NS_SEPARATOR, T_DOUBLE_ARROW, T_CLOSE_PARENTHESIS]))
+const S_BEFORE_NEW: [u64; 4] = both(both(S_EMPTY_TOKENS, S_NAMESPACED), both(both(S_CALLED, S_OBJECT_OPERATORS), set_of([T_READONLY])))
+const S_TRY_OR_SCOPE: [u64; 4] = both(S_CLOSED_SCOPES, set_of([T_TRY]))
+const S_PRINT_ENDS: [u64; 4] = set_of([T_COMMA, T_SEMICOLON, T_COLON, T_DOUBLE_ARROW])
+
+pub fn escape_output(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    match f.k(i) {
+        T_STRING => printed_by(f, i, p, mut r),
+        T_EXIT => {
+            let args = f.args_of(i, 0)
+            if args.len() == 0 { return ON }
+            for a in args { check_output(f, a.start, a.end + 1, "OutputNotEscaped", p, mut r) }
+            args[args.len() - 1].end + 1
+        },
+        T_THROW => thrown(f, i, p, mut r),
+        T_PRINT => {
+            let end = f.statement_end(i, S_NONE)
+            if !f.is_in(end, S_PRINT_ENDS) && end + 1 < f.n { end += 1 }
+            if end >= f.n - 1 && f.k(f.code_before(end)) != T_SEMICOLON { return ON }
+            if f.k(f.code_before(i - 1)) == T_INLINE_THEN {
+                let x = i + 1
+                while x < end && !(f.k(x) == T_INLINE_ELSE && f.parens_around(x) == f.parens_around(i)) { x += 1 }
+                if x >= end { return ON }
+                end = x
+            }
+            check_output(f, i + 1, end, "OutputNotEscaped", p, mut r)
+        },
+        _ => {
+            let end = f.next_in(set_of([T_SEMICOLON, T_CLOSE_TAG]), i, f.n)
+            if end < 0 { ON } else { check_output(f, i + 1, end, "OutputNotEscaped", p, mut r) }
+        },
+    }
+}
+
+/// How many parentheses are around `i`.
+priv fn File.parens_around(f: File, i: i64) -> i64 {
+    let d: i64 = 0
+    let n = f.nest(i)
+    while n >= 0 { d += 1; n = f.nests[n.to_u64()].up.to_i64() }
+    d
+}
+
+priv fn thrown(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let x = i
+    while true {
+        x = f.next_not(S_BEFORE_NEW, x + 1, f.n)
+        if x < 0 { return ON }
+        if f.k(x) == T_ATTRIBUTE {
+            if f.attribute_closer(x) < 0 { return ON }
+            x = f.attribute_closer(x)
+        } else if f.k(x) != T_NEW { break }
+        if x >= f.n - 1 { break }
+    }
+    if f.k(x) != T_OPEN_PARENTHESIS || f.paren_closer(x) < 0 { return ON }
+    let end = f.paren_closer(x)
+    let around = f.last_condition_in(i, S_TRY_OR_SCOPE)
+    if around >= 0 && f.k(around) == T_TRY { return end }
+    for a in f.args_of(f.code_before(x - 1), 0) { check_output(f, a.start, a.end + 1, "ExceptionNotEscaped", p, mut r) }
+    end
+}
+
+const ESCAPE: str = "All output should be run through an escaping function"
+const BASENAME: str = r"^[\\]?basename\s*\(\s*__FILE__\s*\)$"
+
+priv fn printed_by(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let unsafe = f.is_ci(i, "_e") || f.is_ci(i, "_ex")
+    if !unsafe && r.lists_at(f, i) & W_PRINTING == 0 && (p.wp_printing.len() == 0 || !lowered(p.wp_printing).contains(lower_text(f.text(i)))) { return ON }
+    let open = f.code_from(i + 1)
+    if f.k(open) != T_OPEN_PARENTHESIS || f.paren_closer(open) < 0 || !f.calls_or_imports(i) { return ON }
+    let end = f.paren_closer(open)
+    let name = lower_text(f.text(i))
+    if unsafe {
+        let other = if name == "_e" { "esc_html_e() or esc_attr_e()" } else { "echo esc_html_x() or echo esc_attr_x()" }
+        r.error(f, i, "UnsafePrintingFunction", "$ESCAPE (like $other), found '$name'.")
+        let rule = "WordPress.Security.EscapeOutput"
+        if r.unsafe_shows && !f.is_ignored(f.line(i).to_i32(), ["$rule.UnsafePrintingFunction", rule.clone(), "WordPress.Security", "WordPress"]) { return end }
+        if f.arg(f.args_of(i, 0), 1, "text") is .Some(a) { check_output(f, a.start, a.end + 1, "OutputNotEscaped", p, mut r) }
+        return end
+    }
+    let args = f.args_of(i, 0)
+    if name == "trigger_error" || name == "user_error" {
+        let a = f.arg(args, 1, "message") ?? return end
+        return check_output(f, a.start, a.end + 1, "OutputNotEscaped", p, mut r)
+    }
+    let skip: i64 = -1
+    if name == "_deprecated_file" {
+        if f.arg(args, 1, "file") is .Some(a) { if finds(rx(BASENAME, true), f.args_text(a, true)) { skip = a.start } }
+    }
+    for a in args { if a.start != skip { check_output(f, a.start, a.end + 1, "OutputNotEscaped", p, mut r) } }
+    end
+}
+
+/// The `?` of a ternary with both parts between `start` and `end`; -1 for none.
+priv fn long_ternary(f: File, start: i64, end: i64) -> i64 {
+    let x = start
+    while x < end {
+        if f.bracket_opener(x) == x && f.bracket_closer(x) >= 0 { x = f.bracket_closer(x) }
+        else if f.k(x) == T_OPEN_PARENTHESIS && f.paren_closer(x) >= 0 { x = f.paren_closer(x) }
+        else if f.scope_condition(x) == x && f.scope_closer(x) >= 0 { x = f.scope_closer(x) }
+        else if f.k(x) == T_INLINE_THEN {
+            let next = f.code_from(x + 1)
+            return if next >= 0 && f.k(next) == T_INLINE_ELSE { -1 } else { x }
+        }
+        x += 1
+    }
+    -1
+}
+
+/// Checks each arm of the `match` at `i`; gives where it ends, -1 when it can't be read.
+priv fn check_match(f: File, i: i64, code: str, p: Props, mut r: Report) -> i64 {
+    let x = f.scope_opener(i)
+    let end = f.scope_closer(i)
+    if x < 0 || end < 0 { return -1 }
+    while x < end {
+        x = f.next_kind(T_MATCH_ARROW, x + 1, end)
+        if x < 0 { break }
+        let start = x + 1
+        x = start
+        while x <= end {
+            if f.bracket_opener(x) == x && f.bracket_closer(x) >= 0 { x = f.bracket_closer(x) }
+            else if f.k(x) == T_OPEN_PARENTHESIS && f.paren_closer(x) >= 0 { x = f.paren_closer(x) }
+            else if f.scope_condition(x) == x && f.scope_closer(x) >= 0 { x = f.scope_closer(x) }
+            else if f.k(x) == T_COMMA || x == end { break }
+            x += 1
+        }
+        if x > end { return -1 }
+        check_output(f, start, x, code, p, mut r)
+    }
+    end
+}
+
+/// Checks that what is printed from `start` to `end` is escaped; gives `end`.
+priv fn check_output(f: File, start: i64, end: i64, code: str, p: Props, mut r: Report) -> i64 {
+    let i = start
+    let ternary: i64 = -1
+    let next = f.code_from(start + 1)
+    let last = f.code_before(end - 1)
+    if f.k(next) != T_OPEN_PARENTHESIS || f.k(last) != T_CLOSE_PARENTHESIS || (f.paren_closer(next) >= 0 && f.paren_closer(next) != last) {
+        ternary = long_ternary(f, start, end)
+        if ternary >= 0 { i = ternary + 1 }
+    }
+    let in_cast = false
+    let watch = true
+    while i < end {
+        let at = i
+        let k = f.k(at)
+        i += 1
+        if has(S_PASSED_OVER, k) { continue }
+        if k == T_OPEN_PARENTHESIS {
+            if f.paren_closer(at) < 0 { break }
+            if in_cast { i = f.paren_closer(at) + 1; in_cast = false }
+            else {
+                ternary = long_ternary(f, at + 1, f.paren_closer(at))
+                if ternary >= 0 { i = ternary + 1 }
+            }
+            continue
+        }
+        if k == T_EXIT || k == T_PRINT || k == T_THROW {
+            let to = escape_output(f, at, p, mut r)
+            if to != ON { i = to + 1 }
+            continue
+        }
+        if k == T_MATCH {
+            let to = check_match(f, at, code, p, mut r)
+            if to < 0 { break }
+            i = to + 1
+            continue
+        }
+        if k == T_ARRAY || k == T_OPEN_SHORT_ARRAY {
+            if f.array_ends(at) is .Some((_, close)) {
+                for a in f.args_of(at, 0) { check_output(f, a.start, a.end + 1, code, p, mut r) }
+                i = close + 1
+            }
+            continue
+        }
+        if k == T_STRING && is_safe_constant(f.string(at)) && f.is_global_constant(at) { continue }
+        if k == T_STRING_CONCAT || (k == T_INLINE_ELSE && ternary >= 0) { watch = true; continue }
+        if k == T_COMMA { in_cast = false; watch = true; continue }
+        if !watch || has(S_SAFE_OUTPUT, k) { continue }
+        if k == T_STRING || k == T_VARIABLE || has(S_CLASS_WORDS_OF, k) || k == T_NAMESPACE {
+            let colon = f.next_not(both(S_EMPTY_TOKENS, set_of([T_STRING, T_NS_SEPARATOR])), at + 1, end)
+            if colon >= 0 && f.k(colon) == T_DOUBLE_COLON {
+                let word = f.next_not(S_EMPTY_TOKENS, colon + 1, end)
+                if word >= 0 && f.k(word) == T_STRING && f.is_ci(word, "class") { i = word + 1; continue }
+            }
+        }
+        watch = false
+        if is_safe_cast(k) {
+            let next = f.next_not(S_EMPTY_TOKENS, at + 1, end)
+            if next >= 0 && f.k(next) == T_MATCH && f.scope_closer(next) >= 0 { i = f.scope_closer(next) + 1; continue }
+            in_cast = true
+            continue
+        }
+        if k == T_START_HEREDOC {
+            while f.k(i) == T_HEREDOC && i < f.n {
+                if split_embeds(f.string(i)).0.len() > 0 {
+                    r.error(f, i, "HeredocOutputNotEscaped", "$ESCAPE (see the Security sections in the WordPress Developer Handbooks), found interpolation in unescaped heredoc.")
+                }
+                i += 1
+            }
+            i += 1
+            continue
+        }
+        let shown = f.string(at)
+        let from = at
+        if k == T_STRING {
+            let open = f.code_from(at + 1)
+            let formats = on_list(shown, W_FORMATTING)
+            if open >= 0 && f.k(open) == T_OPEN_PARENTHESIS {
+                if on_list(shown, W_WALKING) {
+                    if f.callback_of(at) is .Some(a) {
+                        let first = f.first_of(a)
+                        if first >= 0 && f.k(first) == T_CONSTANT_ENCAPSED_STRING { shown = unquoted(f.string(first)); from = first }
+                    }
+                }
+                if formats {
+                    for a in f.args_of(at, 0) { check_output(f, a.start, a.end + 1, code, p, mut r) }
+                    watch = true
+                }
+                if f.paren_closer(open) < 0 { break }
+                i = f.paren_closer(open) + 1
+            }
+            if formats || on_list(shown, W_ESCAPING | W_AUTO_ESCAPED) || p.wp_escaping.contains(low_of(shown)) || p.wp_auto_escaped.contains(low_of(shown)) {
+                if low_of(shown) == "get_search_query" {
+                    if f.arg(f.args_of(from, 0), 1, "escaped") is .Some(a) {
+                        if low_of(without_root(f.args_text(a, true))) != "true" {
+                            r.error(f, from, "UnsafeSearchQuery", "Output from get_search_query() is unsafe due to $$escaped parameter being set to \"false\".")
+                        }
+                    }
+                }
+                continue
+            }
+        }
+        if f.k(from) == T_VARIABLE {
+            let keys = f.keys_after(from)
+            if keys.len() > 0 { shown = with_keys(shown, keys) }
+        }
+        r.error(f, from, code, "$ESCAPE (see the Security sections in the WordPress Developer Handbooks), found '$shown'.")
+    }
+    end
+}
+
+priv fn is_safe_constant(name: str) -> bool {
+    match name {
+        "PHP_EOL" | "PHP_VERSION" | "PHP_MAJOR_VERSION" | "PHP_MINOR_VERSION" | "PHP_RELEASE_VERSION" | "PHP_VERSION_ID" | "PHP_EXTRA_VERSION" | "PHP_DEBUG" => true,
+        _ => false,
+    }
+}

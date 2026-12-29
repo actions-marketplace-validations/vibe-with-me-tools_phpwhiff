@@ -1,0 +1,477 @@
+/// The value of an array key that is written as a constant expression, for finding duplicate keys.
+///
+/// What counts as a key follows PHPCSUtils 1.2.4, (c) 2019-2020 PHPCSUtils Contributors.
+/// SPDX-License-Identifier: LGPL-3.0-or-later
+namespace whiff
+
+/// The value isn't one that can be told from the source.
+struct NoValue {}
+
+enum Value { Null, Truth(bool), Whole(i64), Real(f64), Text(str) }
+
+pub struct ArrayKey { pub whole: bool, pub text: str }
+
+const S_KEY_TOKENS: [u64; 4] = both(both(both(S_COMPARISON_TOKENS, S_ARITHMETIC_TOKENS), both(S_OPERATORS, S_BOOLEAN_OPERATORS)), both(both(S_CAST_TOKENS, S_BRACKET_TOKENS), both(S_TERNARY, set_of([
+    T_NULL, T_TRUE, T_FALSE, T_LNUMBER, T_DNUMBER, T_CONSTANT_ENCAPSED_STRING, T_STRING_CONCAT, T_BOOLEAN_NOT,
+    T_START_HEREDOC, T_END_HEREDOC, T_START_NOWDOC, T_END_NOWDOC, T_HEREDOC, T_NOWDOC,
+]))))
+const S_CALLABLE_ENDS: [u64; 4] = set_of([T_CONSTANT_ENCAPSED_STRING, T_END_HEREDOC, T_END_NOWDOC, T_CLOSE_PARENTHESIS, T_CLOSE_CURLY_BRACKET, T_CLOSE_SQUARE_BRACKET])
+
+/// The key that the tokens from `start` to `end` stand for, as PHP would store it.
+pub fn File.array_key(f: File, start: i64, end: i64) -> Option<ArrayKey> {
+    let code = bytes_with("<?php ")
+    let last: i64 = -1
+    let x = f.code_from(start)
+    let to = f.code_before(end)
+    while x >= 0 && x <= to {
+        let k = f.k(x)
+        if f.is_in(x, S_COMMENT_TOKENS) { x += 1; continue }
+        if k == T_WHITESPACE { code.push_byte(' '); x += 1; continue }
+        if k == T_NS_SEPARATOR {
+            let next = f.code_from(x + 1)
+            if next >= 0 && (f.k(next) == T_TRUE || f.k(next) == T_FALSE || f.k(next) == T_NULL) {
+                code.push_bytes(f.text(next))
+                last = next
+                x = next + 1
+                continue
+            }
+        }
+        if !has(S_KEY_TOKENS, k) || k == T_UNSET_CAST { return .None }
+        if last >= 0 && k == T_OPEN_PARENTHESIS && f.is_in(last, S_CALLABLE_ENDS) { return .None }
+        if k == T_START_HEREDOC {
+            let (embeds, _rest) = split_embeds(f.whole_string(x))
+            if embeds.len() > 0 { return .None }
+        }
+        if k == T_DOUBLE_CAST { code.push_str("(float)") } else { code.push_bytes(f.text(x)) }
+        last = x
+        x += 1
+    }
+    code.push_str(";")
+    let raw: Vec<Raw> = []
+    for t in lex(code.view_of()) { if t.kind != T_WHITESPACE { raw.push(t) } }
+    let e = Reckoner { code: move code, raw: move raw }
+    let v = e.whole() catch { NoValue { .. } => return .None }
+    match v {
+        .Null => .Some(ArrayKey { whole: false, text: "" }),
+        .Truth(b) => .Some(ArrayKey { whole: true, text: if b { "1" } else { "0" } }),
+        .Whole(n) => .Some(ArrayKey { whole: true, text: "$n" }),
+        .Real(n) => .Some(ArrayKey { whole: true, text: "${n.trunc().to_i64()}" }),
+        .Text(s) => .Some(if is_decimal(s) { ArrayKey { whole: true, text: "${whole_number(s)}" } } else { ArrayKey { whole: false, text: s } }),
+    }
+}
+
+/// `0`, or digits that start with another one; PHPCSUtils lets underscores through.
+priv fn is_decimal(s: str) -> bool {
+    let b = bytes_of(s)
+    if b.len == 0 || b[0] < '0' || b[0] > '9' || (b[0] == '0' && b.len > 1) || b[b.len - 1] == '_' { return false }
+    for c in b { if (c < '0' || c > '9') && c != '_' { return false } }
+    true
+}
+
+/// The digits at the start of `s`, held at the largest number there is.
+priv fn whole_number(s: str) -> i64 {
+    let n: i64 = 0
+    let b = bytes_of(s)
+    let i: u64 = 0
+    while i < b.len && is_space(b[i]) { i += 1 }
+    let minus = i < b.len && b[i] == '-'
+    if i < b.len && (b[i] == '-' || b[i] == '+') { i += 1 }
+    while i < b.len && b[i] >= '0' && b[i] <= '9' {
+        if n > 922337203685477580 { return if minus { -9223372036854775807 } else { 9223372036854775807 } }
+        n = n * 10 + (b[i] - '0').to_i64()
+        i += 1
+    }
+    if minus { -n } else { n }
+}
+
+priv struct Reckoner {
+    code: std.bytes.Bytes
+    raw: Vec<Raw>
+    at: u64 = 1
+}
+
+priv fn Reckoner.peek(e: Reckoner) -> u8 { if e.at < e.raw.len() { e.raw[e.at].kind } else { NOTHING } }
+
+priv fn Reckoner.text(e: Reckoner, n: u64) -> [u8] { e.code.view_of()[e.raw[n].start.to_u64()..e.raw[n].end.to_u64()] }
+
+priv fn Reckoner.whole(mut e: Reckoner) -> Value fails { NoValue } {
+    let v = e.expr(0, 0)?
+    if e.peek() != T_SEMICOLON { fail NoValue {} }
+    v
+}
+
+/// How tightly an operator binds; 0 for anything else.
+priv fn grip(kind: u8) -> i64 {
+    match kind {
+        T_LOGICAL_OR => 1, T_LOGICAL_XOR => 2, T_LOGICAL_AND => 3, T_INLINE_THEN => 5, T_COALESCE => 7, T_BOOLEAN_OR => 8,
+        T_BOOLEAN_AND => 9, T_BITWISE_OR => 10, T_BITWISE_XOR => 11, T_BITWISE_AND => 12,
+        T_IS_EQUAL | T_IS_NOT_EQUAL | T_IS_IDENTICAL | T_IS_NOT_IDENTICAL | T_SPACESHIP => 13,
+        T_LESS_THAN | T_GREATER_THAN | T_IS_SMALLER_OR_EQUAL | T_IS_GREATER_OR_EQUAL => 14,
+        T_STRING_CONCAT => 15, T_SL | T_SR => 16, T_PLUS | T_MINUS => 17, T_MULTIPLY | T_DIVIDE | T_MODULUS => 18, T_POW => 21, _ => 0,
+    }
+}
+
+priv fn Reckoner.expr(mut e: Reckoner, least: i64, depth: i64) -> Value fails { NoValue } {
+    if depth > 100 { fail NoValue {} }
+    let left = e.operand(depth)?
+    while true {
+        let op = e.peek()
+        let g = grip(op)
+        if g == 0 || g <= least { return left }
+        e.at += 1
+        if op == T_INLINE_THEN {
+            let check = truth(left)
+            if e.peek() == T_COLON {
+                e.at += 1
+                let other = e.expr(g, depth + 1)?
+                if !check { left = other }
+                continue
+            }
+            let yes = e.expr(4, depth + 1)?
+            if e.peek() != T_COLON { fail NoValue {} }
+            e.at += 1
+            let no = e.expr(g, depth + 1)?
+            left = if check { yes } else { no }
+            continue
+        }
+        if op == T_COALESCE {
+            let right = e.expr(g - 1, depth + 1)?
+            if left is .Null { left = right }
+            continue
+        }
+        let right = e.expr(if op == T_POW { g - 1 } else { g }, depth + 1)?
+        left = combine(op, left, right)?
+    }
+    left
+}
+
+priv fn Reckoner.operand(mut e: Reckoner, depth: i64) -> Value fails { NoValue } {
+    let kind = e.peek()
+    let n = e.at
+    e.at += 1
+    match kind {
+        T_OPEN_PARENTHESIS => {
+            let v = e.expr(0, depth + 1)?
+            if e.peek() != T_CLOSE_PARENTHESIS { fail NoValue {} }
+            e.at += 1
+            v
+        },
+        T_STRING => {
+            let word = lower_text(e.text(n))
+            if word == "true" { .Truth(true) } else if word == "false" { .Truth(false) } else if word == "null" { .Null } else { fail NoValue {} }
+        },
+        T_LNUMBER => literal_number(text_of(e.text(n)))?,
+        T_DNUMBER => real_number(text_of(e.text(n)).replace("_", ""))?,
+        T_CONSTANT_ENCAPSED_STRING => .Text(literal_string(e.text(n))),
+        T_START_HEREDOC => e.document(n)?,
+        T_BOOLEAN_NOT => .Truth(!truth(e.expr(19, depth + 1)?)),
+        T_MINUS => combine(T_MULTIPLY, e.expr(20, depth + 1)?, .Whole(-1))?,
+        T_PLUS => combine(T_MULTIPLY, e.expr(20, depth + 1)?, .Whole(1))?,
+        T_BITWISE_NOT => match e.expr(20, depth + 1)? { .Whole(v) => .Whole(-1 - v), _ => fail NoValue {} },
+        T_INT_CAST => match e.expr(20, depth + 1)? {
+            .Null => .Whole(0), .Truth(b) => .Whole(if b { 1 } else { 0 }), .Whole(v) => .Whole(v), .Real(v) => .Whole(v.trunc().to_i64()), .Text(s) => .Whole(whole_number(s)),
+        },
+        T_BOOL_CAST => .Truth(truth(e.expr(20, depth + 1)?)),
+        T_STRING_CAST | T_BINARY_CAST => .Text(as_text(e.expr(20, depth + 1)?)),
+        T_DOUBLE_CAST => match e.expr(20, depth + 1)? {
+            .Null => .Real(0.0), .Truth(b) => .Real(if b { 1.0 } else { 0.0 }), .Whole(v) => .Real(v.to_f64()), .Real(v) => .Real(v), .Text(s) => .Real(numeric(s) ?? whole_number(s).to_f64()),
+        },
+        _ => fail NoValue {},
+    }
+}
+
+/// The text of a heredoc or nowdoc whose opener is raw token `n`.
+priv fn Reckoner.document(mut e: Reckoner, n: u64) -> Value fails { NoValue } {
+    let raw = holds_byte(e.text(n), '\'')
+    let body = std.bytes.Bytes.new()
+    while e.peek() == T_ENCAPSED_AND_WHITESPACE { body.push_bytes(e.text(e.at)); e.at += 1 }
+    if e.peek() != T_END_HEREDOC { fail NoValue {} }
+    let mark = e.text(e.at)
+    let indent = mark.len - trim_start(mark).len
+    e.at += 1
+    let b = body.view_of()
+    if b.len > 0 && b[b.len - 1] == '\n' { b = b[0..b.len - 1] }
+    if b.len > 0 && b[b.len - 1] == '\r' { b = b[0..b.len - 1] }
+    let plain = std.bytes.Bytes.new()
+    let start = true
+    let skip = indent
+    for c in b {
+        if start && skip > 0 && (c == ' ' || c == '\t') { skip -= 1; continue }
+        start = c == '\n'
+        if start { skip = indent }
+        plain.push_byte(c)
+    }
+    if raw { .Text(exact(plain.view_of())) } else { .Text(unescaped(plain.view_of(), false)) }
+}
+
+priv fn holds_byte(b: [u8], want: u8) -> bool {
+    for c in b { if c == want { return true } }
+    false
+}
+
+priv fn literal_string(text: [u8]) -> str {
+    let b = if text.len > 0 && (text[0] == 'b' || text[0] == 'B') { text[1..text.len] } else { text }
+    if b.len < 2 { return "" }
+    let inner = b[1..b.len - 1]
+    if b[0] == '"' { return unescaped(inner, true) }
+    let out = std.bytes.Bytes.new()
+    let n: u64 = 0
+    while n < inner.len {
+        if inner[n] == '\\' && n + 1 < inner.len && (inner[n + 1] == '\\' || inner[n + 1] == '\'') { n += 1 }
+        out.push_byte(inner[n])
+        n += 1
+    }
+    exact(out.view_of())
+}
+
+/// The text of `b`. Bytes that are no valid text become characters of the private area, so that two different
+/// keys stay different.
+priv fn exact(b: [u8]) -> str {
+    let fine = try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => "" }
+    if fine != "" || b.len == 0 { return fine }
+    let out = std.bytes.Bytes.new()
+    for c in b {
+        if c < 128 { out.push_byte(c); continue }
+        // U+F780 to U+F7FF, written out as UTF-8.
+        out.push_byte(0xEF)
+        out.push_byte(if c < 0xC0 { 0x9E } else { 0x9F })
+        out.push_byte(0x80 | (c & 0x3F))
+    }
+    std.text.from_utf8_slice(out.view_of()) ?? ""
+}
+
+/// The key as a message shows it.
+pub fn ArrayKey.shown(k: ArrayKey) -> str {
+    let out = std.bytes.Bytes.new()
+    let b = bytes_of(k.text)
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] == 0xEF && i + 2 < b.len && (b[i + 1] == 0x9E || b[i + 1] == 0x9F) { out.push_str("\u{FFFD}"); i += 3; continue }
+        out.push_byte(b[i])
+        i += 1
+    }
+    text_of(out.view_of())
+}
+
+priv fn hex_digit(c: u8) -> i64 {
+    if c >= '0' && c <= '9' { return (c - '0').to_i64() }
+    let l = lower(c)
+    if l >= 'a' && l <= 'f' { (l - 'a').to_i64() + 10 } else { -1 }
+}
+
+/// Adds the character with number `v` as UTF-8.
+priv fn push_character(mut out: std.bytes.Bytes, v: i64) {
+    if v < 0x80 { out.push_byte(v.to_u8()); return }
+    if v < 0x800 { out.push_byte((0xC0 + v / 64).to_u8()) } else {
+        if v < 0x10000 { out.push_byte((0xE0 + v / 4096).to_u8()) } else {
+            out.push_byte((0xF0 + v / 262144).to_u8())
+            out.push_byte((0x80 + v / 4096 % 64).to_u8())
+        }
+        out.push_byte((0x80 + v / 64 % 64).to_u8())
+    }
+    out.push_byte((0x80 + v % 64).to_u8())
+}
+
+/// The text of a double-quoted string or a heredoc.
+priv fn unescaped(b: [u8], quoted: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let n: u64 = 0
+    while n < b.len {
+        if b[n] != '\\' || n + 1 >= b.len { out.push_byte(b[n]); n += 1; continue }
+        let c = b[n + 1]
+        n += 2
+        match c {
+            'n' => out.push_byte('\n'), 't' => out.push_byte('\t'), 'r' => out.push_byte('\r'), 'v' => out.push_byte(0x0B),
+            'e' => out.push_byte(0x1B), 'f' => out.push_byte(0x0C), '\\' => out.push_byte('\\'), '$' => out.push_byte('$'),
+            '"' => { if !quoted { out.push_byte('\\') }; out.push_byte('"') },
+            'x' | 'X' => {
+                let v: i64 = 0
+                let digits: i64 = 0
+                while digits < 2 && n < b.len && hex_digit(b[n]) >= 0 { v = v * 16 + hex_digit(b[n]); n += 1; digits += 1 }
+                if digits == 0 { out.push_byte('\\'); out.push_byte(c) } else { out.push_byte(v.to_u8()) }
+            },
+            'u' => {
+                let v: i64 = 0
+                let to = n + 1
+                while to < b.len && to < n + 8 && hex_digit(b[to]) >= 0 { v = v * 16 + hex_digit(b[to]); to += 1 }
+                if n < b.len && b[n] == '{' && to > n + 1 && to < b.len && b[to] == '}' && v <= 0x10FFFF { push_character(mut out, v); n = to + 1 } else { out.push_byte('\\'); out.push_byte(c) }
+            },
+            '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' => {
+                let v = (c - '0').to_i64()
+                let digits: i64 = 1
+                while digits < 3 && n < b.len && b[n] >= '0' && b[n] <= '7' { v = v * 8 + (b[n] - '0').to_i64(); n += 1; digits += 1 }
+                out.push_byte((v % 256).to_u8())
+            },
+            _ => { out.push_byte('\\'); out.push_byte(c) },
+        }
+    }
+    exact(out.view_of())
+}
+
+priv fn literal_number(s: str) -> Value fails { NoValue } {
+    let t = low_of(s.replace("_", ""))
+    let b = bytes_of(t)
+    let base: i64 = 10
+    let from: u64 = 0
+    if t.starts_with("0x") { base = 16; from = 2 } else if t.starts_with("0b") { base = 2; from = 2 } else if t.starts_with("0o") { base = 8; from = 2 } else if b.len > 1 && b[0] == '0' { base = 8; from = 1 }
+    let n: i64 = 0
+    for c in b[from..b.len] {
+        let d = hex_digit(c)
+        if d < 0 || d >= base || n > (9223372036854775807 - d) / base { fail NoValue {} }
+        n = n * base + d
+    }
+    .Whole(n)
+}
+
+priv fn real_number(s: str) -> Value fails { NoValue } { .Real(numeric(s) ?? fail NoValue {}) }
+
+/// The number that a numeric string stands for.
+priv fn numeric(s: str) -> Option<f64> {
+    let b = trim_start(bytes_of(s))
+    if b.len == 0 { return .None }
+    let from: u64 = if b[0] == '-' || b[0] == '+' { 1 } else { 0 }
+    let digits: u64 = 0
+    let dot = false
+    let n = from
+    while n < b.len && ((b[n] >= '0' && b[n] <= '9') || (b[n] == '.' && !dot)) { if b[n] == '.' { dot = true } else { digits += 1 }; n += 1 }
+    if digits == 0 { return .None }
+    if n < b.len && lower(b[n]) == 'e' {
+        n += 1
+        if n < b.len && (b[n] == '-' || b[n] == '+') { n += 1 }
+        let e = n
+        while n < b.len && b[n] >= '0' && b[n] <= '9' { n += 1 }
+        if n == e { return .None }
+    }
+    if trim_start(b[n..b.len]).len > 0 { return .None }
+    let whole = text_of(b[0..n])
+    if whole.starts_with("+") { whole = whole[1..].clone() }
+    if whole.starts_with(".") { whole = "0$whole" }
+    whole = whole.replace(".e", ".0e").replace(".E", ".0e")
+    if whole.ends_with(".") { whole = "${whole}0" }
+    .Some(std.num.parse_f64(whole) catch { _ => return .None })
+}
+
+priv fn truth(v: Value) -> bool {
+    match v { .Null => false, .Truth(b) => b, .Whole(n) => n != 0, .Real(n) => n != 0.0, .Text(s) => s != "" && s != "0" }
+}
+
+priv fn as_text(v: Value) -> str {
+    match v {
+        .Null => "", .Truth(b) => if b { "1" } else { "" }, .Whole(n) => "$n", .Text(s) => s.clone(),
+        .Real(n) => if n == n.trunc() && n.abs() < 1000000000000000.0 { "${n.to_i64()}" } else { "$n" },
+    }
+}
+
+/// A value in arithmetic: a whole number, or one with a fraction.
+priv fn as_number(v: Value) -> Value fails { NoValue } {
+    match v {
+        .Null => .Whole(0), .Truth(b) => .Whole(if b { 1 } else { 0 }), .Whole(n) => .Whole(n), .Real(n) => .Real(n),
+        .Text(s) => if is_decimal(s) { .Whole(whole_number(s)) } else { .Real(numeric(s) ?? fail NoValue {}) },
+    }
+}
+
+priv fn as_real(v: Value) -> f64 fails { NoValue } { match as_number(v)? { .Whole(n) => n.to_f64(), .Real(n) => n, _ => fail NoValue {} } }
+
+priv fn combine(op: u8, a: Value, b: Value) -> Value fails { NoValue } {
+    match op {
+        T_STRING_CONCAT => return .Text("${as_text(a)}${as_text(b)}"),
+        T_LOGICAL_OR | T_BOOLEAN_OR => return .Truth(truth(a) || truth(b)),
+        T_LOGICAL_AND | T_BOOLEAN_AND => return .Truth(truth(a) && truth(b)),
+        T_LOGICAL_XOR => return .Truth(truth(a) != truth(b)),
+        T_IS_IDENTICAL => return .Truth(identical(a, b)),
+        T_IS_NOT_IDENTICAL => return .Truth(!identical(a, b)),
+        _ => {},
+    }
+    if grip(op) == 13 || grip(op) == 14 {
+        let o = order(a, b)?
+        return match op {
+            T_IS_EQUAL => .Truth(o == 0), T_IS_NOT_EQUAL => .Truth(o != 0), T_SPACESHIP => .Whole(o), T_LESS_THAN => .Truth(o < 0),
+            T_GREATER_THAN => .Truth(o > 0), T_IS_SMALLER_OR_EQUAL => .Truth(o <= 0), _ => .Truth(o >= 0),
+        }
+    }
+    let x = as_number(a)?
+    let y = as_number(b)?
+    if op == T_MODULUS || op == T_SL || op == T_SR || op == T_BITWISE_AND || op == T_BITWISE_OR || op == T_BITWISE_XOR {
+        let m = match x { .Whole(n) => n, .Real(n) => n.trunc().to_i64(), _ => 0 }
+        let n = match y { .Whole(n) => n, .Real(n) => n.trunc().to_i64(), _ => 0 }
+        return match op {
+            T_MODULUS => { if n == 0 { fail NoValue {} }; .Whole(m - (m / n) * n) },
+            T_BITWISE_AND => .Whole(m & n), T_BITWISE_OR => .Whole(m | n), T_BITWISE_XOR => .Whole(m ^ n),
+            T_SL => { if n < 0 || n > 62 || m < 0 || m > (9223372036854775807 >> n) { fail NoValue {} }; .Whole(m << n) },
+            _ => { if n < 0 || n > 62 || m < 0 { fail NoValue {} }; .Whole(m >> n) },
+        }
+    }
+    if x is .Whole(m) && y is .Whole(n) {
+        let whole: Option<i64> = match op {
+            T_PLUS => .Some(m.checked_add(n) catch { _ => return .Real(m.to_f64() + n.to_f64()) }),
+            T_MINUS => .Some(m.checked_sub(n) catch { _ => return .Real(m.to_f64() - n.to_f64()) }),
+            T_MULTIPLY => .Some(m.checked_mul(n) catch { _ => return .Real(m.to_f64() * n.to_f64()) }),
+            T_DIVIDE => { if n == 0 { fail NoValue {} }; if m - (m / n) * n == 0 { .Some(m / n) } else { .None } },
+            _ => power(m, n),
+        }
+        if whole is .Some(v) { return .Whole(v) }
+    }
+    let p = as_real(x)?
+    let q = as_real(y)?
+    match op {
+        T_PLUS => .Real(p + q), T_MINUS => .Real(p - q), T_MULTIPLY => .Real(p * q),
+        T_DIVIDE => { if q == 0.0 { fail NoValue {} }; .Real(p / q) },
+        _ => fail NoValue {},
+    }
+}
+
+priv fn power(m: i64, n: i64) -> Option<i64> {
+    if n < 0 || n > 64 { return .None }
+    let out: i64 = 1
+    for _step in 0..n { out = out.checked_mul(m) catch { _ => return .None } }
+    .Some(out)
+}
+
+priv fn identical(a: Value, b: Value) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true, (.Truth(x), .Truth(y)) => x == y, (.Whole(x), .Whole(y)) => x == y, (.Real(x), .Real(y)) => x == y,
+        (.Text(x), .Text(y)) => x == y, _ => false,
+    }
+}
+
+priv fn order(a: Value, b: Value) -> i64 fails { NoValue } {
+    if a is .Text(x) && b is .Text(y) && (numeric(x) is .None || numeric(y) is .None) { return if x == y { 0 } else if x < y { -1 } else { 1 } }
+    if a is .Truth(_) || b is .Truth(_) || a is .Null || b is .Null {
+        let x: i64 = if truth(a) { 1 } else { 0 }
+        let y: i64 = if truth(b) { 1 } else { 0 }
+        return x - y
+    }
+    let x = as_real(a)?
+    let y = as_real(b)?
+    if x == y { 0 } else if x < y { -1 } else { 1 }
+}
+
+/// What a sum of numbers comes to, as PHP prints it; none for anything it can't read.
+pub fn reckon(sum: str) -> Option<(str, f64)> {
+    let code = bytes_with("<?php $sum;")
+    let raw: Vec<Raw> = []
+    for t in lex(code.view_of()) { if t.kind != T_WHITESPACE { raw.push(t) } }
+    let e = Reckoner { code: move code, raw: move raw }
+    let v = e.whole() catch { NoValue { .. } => return .None }
+    .Some((as_text(v), as_real(v) catch { NoValue { .. } => return .None }))
+}
+
+/// A number of PHP written in decimals; none for text that is no number.
+pub fn in_decimals(s: str) -> Option<str> {
+    let bare = s.replace("_", "")
+    let b = bytes_of(bare)
+    if b.len == 0 || !((b[0] >= '0' && b[0] <= '9') || b[0] == '.') { return .None }
+    if b.len > 1 && b[0] == '0' && b[1] != '.' && lower(b[1]) != 'e' {
+        let v = literal_number(bare) catch { NoValue { .. } => Value.Null }
+        if v is .Whole(n) { return .Some("$n") }
+    }
+    if numeric(bare) is .Some(_) { .Some(bare) } else { .None }
+}
+
+/// The whole part of a number of PHP.
+pub fn whole_value(s: str) -> Option<i64> {
+    let d = in_decimals(s) ?? return .None
+    let n = numeric(d) ?? return .None
+    if n.abs() > 9000000000000000000.0 { return .Some(9000000000000000000) }
+    .Some(n.trunc().to_i64())
+}

@@ -1,0 +1,350 @@
+/// The last pass over the tokens, back to front: tells closures from functions, short arrays
+/// from offsets, types from operators, and gives arrow functions and `case` blocks their scopes.
+namespace whiff
+
+priv const S_NAMELESS_CLASS: [u64; 4] = set_of([T_OPEN_PARENTHESIS, T_OPEN_CURLY_BRACKET, T_EXTENDS, T_IMPLEMENTS])
+
+priv const S_FN_RETURN: [u64; 4] = both(S_EMPTY_TOKENS, set_of([
+    T_ARRAY, T_CALLABLE, T_COLON, T_NAMESPACE, T_NS_SEPARATOR, T_NULL, T_TRUE, T_FALSE, T_NULLABLE, T_PARENT,
+    T_SELF, T_STATIC, T_STRING, T_TYPE_UNION, T_TYPE_INTERSECTION, T_TYPE_OPEN_PARENTHESIS,
+    T_TYPE_CLOSE_PARENTHESIS,
+]))
+
+priv const S_FN_ENDS: [u64; 4] = set_of([
+    T_COLON, T_COMMA, T_SEMICOLON, T_CLOSE_PARENTHESIS, T_CLOSE_SQUARE_BRACKET, T_CLOSE_CURLY_BRACKET,
+    T_CLOSE_SHORT_ARRAY, T_OPEN_TAG, T_CLOSE_TAG,
+])
+
+/// Kinds that an offset can follow.
+priv const S_BEFORE_SQUARE: [u64; 4] = both(S_MAGIC_CONSTANTS, set_of([
+    T_CLOSE_SQUARE_BRACKET, T_CLOSE_CURLY_BRACKET, T_CLOSE_PARENTHESIS, T_VARIABLE, T_OBJECT_OPERATOR,
+    T_NULLSAFE_OBJECT_OPERATOR, T_STRING, T_CONSTANT_ENCAPSED_STRING, T_DOUBLE_QUOTED_STRING,
+]))
+
+priv const S_IN_MATCH: [u64; 4] = both(S_SCOPE_OPENERS, set_of([
+    T_OPEN_CURLY_BRACKET, T_OPEN_SQUARE_BRACKET, T_OPEN_PARENTHESIS, T_OPEN_SHORT_ARRAY, T_DOUBLE_ARROW,
+]))
+
+priv const S_TYPE_NAMES: [u64; 4] = set_of([
+    T_STRING, T_CALLABLE, T_SELF, T_PARENT, T_STATIC, T_FALSE, T_TRUE, T_NULL, T_NAMESPACE, T_NS_SEPARATOR,
+])
+
+priv const S_PROPERTY_WORDS: [u64; 4] = both(S_SCOPE_MODIFIERS, set_of([T_VAR, T_STATIC, T_READONLY, T_FINAL, T_ABSTRACT]))
+
+priv const S_EMPTY_OR_AMP: [u64; 4] = both(S_EMPTY_TOKENS, set_of([T_BITWISE_AND]))
+
+@derive(Copy, Eq)
+priv enum Suspect { None, Variable, Return, Constant }
+
+pub fn File.set_kind(mut f: File, i: i64, kind: u8) { f.kinds[i.to_u64()] = kind }
+
+pub fn File.settle(mut f: File) {
+    let i = f.n
+    // Where the last look for a type stopped: nothing after it is a type.
+    let seen = f.n
+    while i > 0 {
+        i -= 1
+        let x = i.to_u64()
+        let o = f.tokens[x].scope_opener.to_i64()
+        if o >= 0 && f.tokens[x].scope_condition < 0 { f.tokens[x].scope_condition = f.scope_condition(o).to_i32() }
+        let kind = f.kinds[x]
+        match kind {
+            T_FUNCTION => {
+                if o >= 0 && f.k(f.next_not(S_EMPTY_OR_AMP, i + 1, f.n)) == T_OPEN_PARENTHESIS { f.set_kind(i, T_CLOSURE) }
+            },
+            T_CLASS => if o >= 0 { f.settle_class(i) },
+            T_FN => if i + 1 < f.n { f.settle_fn(i) },
+            T_OPEN_SQUARE_BRACKET => f.settle_square(i),
+            T_MATCH => f.settle_match(i),
+            T_BITWISE_OR | T_BITWISE_AND | T_CLOSE_PARENTHESIS => if seen >= i { seen = f.settle_type(i, seen) },
+            T_STATIC => {
+                if f.k(f.code_before(i - 1)) == T_INSTANCEOF { f.set_kind(i, T_STRING) }
+            },
+            T_TRUE | T_FALSE | T_NULL | T_EXIT => {
+                if f.is_in(f.code_from(i + 1), S_NAME_CONTEXTS) { f.set_kind(i, T_STRING) }
+            },
+            T_CASE | T_DEFAULT => if o >= 0 { f.settle_case(i) },
+            _ => {},
+        }
+    }
+}
+
+pub fn File.settle_class(mut f: File, i: i64) {
+    let x = f.code_from(i + 1)
+    if !f.is_in(x, S_NAMELESS_CLASS) { return }
+    f.set_kind(i, T_ANON_CLASS)
+    let closer = f.paren_closer(x)
+    if f.k(x) == T_OPEN_PARENTHESIS && closer >= 0 { f.own_parens(i, x, closer) }
+}
+
+pub fn File.own_parens(mut f: File, owner: i64, opener: i64, closer: i64) {
+    let o = owner.to_i32()
+    f.tokens[owner.to_u64()].paren_opener = opener.to_i32()
+    f.tokens[owner.to_u64()].paren_closer = closer.to_i32()
+    f.tokens[owner.to_u64()].paren_owner = o
+    f.tokens[opener.to_u64()].paren_owner = o
+    f.tokens[closer.to_u64()].paren_owner = o
+}
+
+pub fn File.settle_fn(mut f: File, i: i64) {
+    let x = f.next_not(S_EMPTY_OR_AMP, i + 1, f.n)
+    let closer = f.paren_closer(x)
+    if f.k(x) == T_OPEN_PARENTHESIS && closer >= 0 {
+        let arrow = f.next_not(S_FN_RETURN, closer + 1, f.n)
+        if f.k(arrow) == T_DOUBLE_ARROW {
+            let end = f.fn_end(arrow)
+            if end < f.n {
+                f.set_scope(i, i, arrow, end)
+                f.set_scope(arrow, i, arrow, end)
+                f.set_scope(end, i, arrow, end)
+                f.set_kind(arrow, T_FN_ARROW)
+                f.own_parens(i, x, closer)
+            }
+        }
+    }
+    if f.scope_closer(i) < 0 { f.set_kind(i, T_STRING) }
+}
+
+/// Where the value of the arrow function with its `=>` at `arrow` ends.
+pub fn File.fn_end(f: File, arrow: i64) -> i64 {
+    let ternary = false
+    let last: i64 = -1
+    let e = arrow + 1
+    while e < f.n {
+        let k = f.k(e)
+        let condition = f.scope_condition(e)
+        let closer = f.scope_closer(e)
+        if closer == e && condition >= 0 && f.k(condition) == T_MATCH {
+            if arrow < condition { e += 1; continue }
+            if last >= 0 { return last }
+            let p = f.code_before(e - 1)
+            if p > arrow { return p }
+        }
+        if has(S_FN_ENDS, k) {
+            if last >= 0 && ((f.paren_opener(e) >= 0 && f.paren_opener(e) < arrow) || (f.bracket_opener(e) >= 0 && f.bracket_opener(e) < arrow)) {
+                let p = f.code_before(e - 1)
+                if p > arrow { return p }
+            }
+            return e
+        }
+        if !ternary && closer == e && condition >= 0 && f.k(condition) == T_FN { return e }
+        if closer > e && k != T_INLINE_ELSE && k != T_END_HEREDOC && k != T_END_NOWDOC {
+            // The closer itself may end this function too, so it gets a look.
+            e = closer
+            continue
+        }
+        if f.paren_closer(e) >= 0 {
+            e = f.paren_closer(e)
+            last = e
+        } else if f.bracket_closer(e) >= 0 {
+            e = f.bracket_closer(e)
+            last = e
+        } else if k == T_INLINE_THEN {
+            ternary = true
+        } else if k == T_INLINE_ELSE {
+            if !ternary { return e }
+            ternary = false
+        }
+        e += 1
+    }
+    f.n
+}
+
+pub fn File.settle_square(mut f: File, i: i64) {
+    let closer = f.bracket_closer(i)
+    if closer < 0 { return }
+    let short = false
+    let x = i
+    while x > 0 {
+        x -= 1
+        let k = f.k(x)
+        if k == T_CLOSE_CURLY_BRACKET && f.scope_condition(x) >= 0 && f.k(f.scope_condition(x)) == T_CLASS
+            && f.is_in(f.code_from(f.scope_condition(x) + 1), S_NAMELESS_CLASS) { break }
+        if f.scope_opener(x) >= 0 { short = true; break }
+        if !is_empty(k) {
+            let owner = f.paren_owner(x)
+            short = (k == T_CLOSE_PARENTHESIS && owner >= 0 && f.is_in(owner, S_SCOPE_OPENERS)) || !has(S_BEFORE_SQUARE, k)
+            break
+        }
+    }
+    if short {
+        f.set_kind(i, T_OPEN_SHORT_ARRAY)
+        f.set_kind(closer, T_CLOSE_SHORT_ARRAY)
+    }
+}
+
+pub fn File.settle_match(mut f: File, i: i64) {
+    let opener = f.scope_opener(i)
+    let closer = f.scope_closer(i)
+    if opener < 0 || closer < 0 {
+        f.set_kind(i, T_STRING)
+        let a = f.paren_opener(i)
+        let b = f.paren_closer(i)
+        if a >= 0 && b >= 0 {
+            f.tokens[a.to_u64()].paren_owner = -1
+            f.tokens[b.to_u64()].paren_owner = -1
+            f.tokens[i.to_u64()].paren_owner = -1
+            f.tokens[i.to_u64()].paren_opener = -1
+            f.tokens[i.to_u64()].paren_closer = -1
+        }
+        return
+    }
+    let x = opener + 1
+    while x < closer {
+        if f.is_in(x, S_IN_MATCH) {
+            if f.scope_closer(x) >= 0 { x = f.scope_closer(x) }
+            else if f.paren_closer(x) >= 0 { x = f.paren_closer(x) }
+            else if f.bracket_closer(x) >= 0 { x = f.bracket_closer(x) }
+            else if f.k(x) == T_DOUBLE_ARROW { f.set_kind(x, T_MATCH_ARROW) }
+        }
+        x += 1
+    }
+}
+
+/// Looks for a type such as `A|B`, `A&B` or `(A&B)|null` that ends around `i`, and marks its
+/// operators. Answers where the look stopped.
+pub fn File.settle_type(mut f: File, i: i64, seen: i64) -> i64 {
+    let mine = f.k(i)
+    let bare_close = mine == T_CLOSE_PARENTHESIS && f.paren_owner(i) < 0
+    let suspect = Suspect.None
+    let after: u64 = 0
+    let x = i + 1
+    while x < f.n {
+        let k = f.k(x)
+        if is_empty(k) { x += 1; continue }
+        if has(S_TYPE_NAMES, k) { after += 1; x += 1; continue }
+        if (after > 0 || bare_close) && (k == T_BITWISE_AND || k == T_ELLIPSIS) { x += 1; continue }
+        suspect = match k {
+            T_VARIABLE => Suspect.Variable,
+            T_DOUBLE_ARROW | T_SEMICOLON => Suspect.Return,
+            T_OPEN_CURLY_BRACKET => {
+                let c = f.scope_condition(x)
+                if c >= 0 && f.k(c) == T_FUNCTION { Suspect.Return } else { Suspect.None }
+            },
+            T_EQUAL => Suspect.Constant,
+            _ => Suspect.None,
+        }
+        break
+    }
+    if (after == 0 && !bare_close) || suspect == Suspect.None { return seen }
+
+    let names = S_TYPE_NAMES
+    if suspect == Suspect.Variable { names = both(set_of([T_STRING, T_CALLABLE, T_SELF, T_PARENT, T_FALSE, T_TRUE, T_NULL, T_NAMESPACE, T_NS_SEPARATOR]), [0; 4]) }
+    let before: u64 = 0
+    let operators: Vec<i64> = [i]
+    let parens: u64 = if mine == T_CLOSE_PARENTHESIS { 1 } else { 0 }
+    let sure = false
+    let nullable: i64 = -1
+    x = i - 1
+    while x >= 0 {
+        let k = f.k(x)
+        if is_empty(k) { x -= 1; continue }
+        if suspect == Suspect.Variable && k == T_STRING && f.is_ci(x, "static") {
+            f.set_kind(x, T_STATIC)
+            k = T_STATIC
+        }
+        if suspect == Suspect.Variable && k == T_OPEN_PARENTHESIS {
+            let owner = f.paren_owner(x)
+            if owner >= 0 && f.k(owner) == T_FUNCTION { sure = true; break }
+            if f.k(f.prev_not(S_EMPTY_OR_AMP, x - 1, 1)) == T_FN { sure = true; break }
+        }
+        if has(names, k) { before += 1; x -= 1; continue }
+        if (before > 0 || (k == T_OPEN_PARENTHESIS && f.paren_owner(x) < 0)) && (k == T_NULLABLE || k == T_INLINE_THEN) {
+            if k == T_INLINE_THEN { nullable = x }
+            x -= 1
+            continue
+        }
+        if k == T_BITWISE_OR || k == T_BITWISE_AND { operators.push(x); x -= 1; continue }
+        if k == T_OPEN_PARENTHESIS || k == T_CLOSE_PARENTHESIS { parens += 1; operators.push(x); x -= 1; continue }
+        if suspect == Suspect.Return && k == T_COLON {
+            let y = f.prev_not(S_EMPTY_TOKENS, x - 1, 1)
+            if f.k(y) != T_CLOSE_PARENTHESIS { return seen }
+            let owner = f.paren_owner(y)
+            if owner >= 0 {
+                let ok = f.k(owner)
+                sure = ok == T_FUNCTION || ok == T_CLOSURE || ok == T_FN
+            } else if f.paren_opener(y) >= 0 {
+                let z = f.k(f.prev_not(S_EMPTY_TOKENS, f.paren_opener(y) - 1, 1))
+                sure = z == T_FN || z == T_USE
+            }
+            break
+        }
+        if suspect == Suspect.Constant && k == T_CONST { sure = true }
+        if suspect == Suspect.Variable && has(S_PROPERTY_WORDS, k) { sure = true }
+        break
+    }
+    let stopped = x
+    if !sure && suspect == Suspect.Variable && f.nested(i) {
+        // PHP_CodeSniffer looks at the closing parenthesis here.
+        let last = f.paren_closer(f.inner_paren(i))
+        let owner = f.paren_owner(last)
+        if owner >= 0 && f.k(owner) == T_FUNCTION { sure = true }
+        else if f.paren_opener(last) >= 0 {
+            let p = f.code_before(f.paren_opener(last) - 1)
+            if f.k(p) == T_FN { sure = f.k(f.prev_not(S_EMPTY_OR_AMP, p - 1, 0)) != T_FUNCTION }
+        }
+    }
+    if !sure || parens % 2 != 0 { return stopped }
+    for op in operators {
+        let k = match f.k(op) {
+            T_BITWISE_OR => T_TYPE_UNION,
+            T_BITWISE_AND => T_TYPE_INTERSECTION,
+            T_OPEN_PARENTHESIS => T_TYPE_OPEN_PARENTHESIS,
+            T_CLOSE_PARENTHESIS => T_TYPE_CLOSE_PARENTHESIS,
+            k => k,
+        }
+        f.set_kind(op, k)
+    }
+    if nullable >= 0 { f.set_kind(nullable, T_NULLABLE) }
+    stopped
+}
+
+/// A `case` whose code is in braces ends at the closing brace.
+pub fn File.settle_case(mut f: File, i: i64) {
+    let opener = f.scope_opener(i)
+    let closer = f.scope_closer(i)
+    let x = f.code_from(opener + 1)
+    let k = f.k(x)
+    if k == T_CASE || k == T_DEFAULT {
+        f.tokens[i.to_u64()].scope_closer = f.scope_closer(x).to_i32()
+        return
+    }
+    if k != T_OPEN_CURLY_BRACKET || f.scope_condition(x) >= 0 { return }
+    let end = f.bracket_closer(x)
+    if end < 0 { return }
+    f.set_scope(i, i, x, end)
+    f.set_scope(x, i, x, end)
+    f.set_scope(end, i, x, end)
+    if f.scope_condition(opener) == i { f.set_scope(opener, -1, -1, -1) }
+    if f.scope_condition(closer) == i { f.set_scope(closer, -1, -1, -1) }
+    else {
+        let y = f.scope_opener(f.scope_condition(closer)) + 1
+        while y < closer {
+            if f.scope_closer(y) == closer { f.tokens[y.to_u64()].scope_closer = end.to_i32() }
+            y += 1
+        }
+    }
+    for t in [x, end] {
+        f.tokens[t.to_u64()].bracket_opener = -1
+        f.tokens[t.to_u64()].bracket_closer = -1
+    }
+    // PHP_CodeSniffer adds a scope here that isn't one; rules that look at the innermost
+    // scope see it, so it stays.
+    let c = f.tokens[closer.to_u64()].cond
+    f.conds.push(Link { token: i.to_i32(), up: c, odd: true })
+    f.tokens[closer.to_u64()].cond = f.conds.len().to_i32() - 1
+
+    let mine = f.k(i)
+    let y = end
+    while y < closer {
+        let link = f.tokens[y.to_u64()].cond
+        let outer: i32 = -1
+        let l = link
+        while l >= 0 {
+            if f.cond_kind(l.to_i64()) == mine { outer = f.conds[l.to_u64()].token }
+            l = f.conds[l.to_u64()].up
+        }
+        if outer >= 0 { f.tokens[y.to_u64()].cond = f.drop_cond(link, outer) }
+        y += 1
+    }
+}

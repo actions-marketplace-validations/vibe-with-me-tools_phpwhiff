@@ -1,0 +1,106 @@
+/// Rules of the PEAR and Squiz standards, and small ones of the Generic standard, that the WordPress standards use.
+namespace whiff
+
+pub fn backtick(f: File, i: i64, mut r: Report) -> i64 { r.error(f, i, "Found", "Use of the backtick operator is forbidden"); ON }
+
+pub fn goto_statement(f: File, i: i64, mut r: Report) -> i64 { r.warn(f, i, "Found", "Use of the GOTO language construct is discouraged"); ON }
+
+pub fn including_file(f: File, i: i64, mut r: Report) -> i64 {
+    if f.k(f.code_from(i + 1)) == T_OPEN_PARENTHESIS {
+        r.fix(f, i, "BracketsNotRequired", "\"${f.string(i)}\" is a statement not a function; no parentheses are required")
+    }
+    let k = f.k(i)
+    if f.cond(i) >= 0 || f.in_owned_paren(i) || f.is_in(f.code_before(i - 1), S_ASSIGNMENT_TOKENS) {
+        if k == T_REQUIRE_ONCE { r.fix(f, i, "UseIncludeOnce", "File is being conditionally included; use \"include_once\" instead") }
+        else if k == T_REQUIRE { r.fix(f, i, "UseInclude", "File is being conditionally included; use \"include\" instead") }
+    } else if k == T_INCLUDE_ONCE { r.fix(f, i, "UseRequireOnce", "File is being unconditionally included; use \"require_once\" instead") }
+    else if k == T_INCLUDE { r.fix(f, i, "UseRequire", "File is being unconditionally included; use \"require\" instead") }
+    ON
+}
+
+priv fn starts_lower(s: str) -> bool { s.len() > 0 && s.byte(0) >= 'a' && s.byte(0) <= 'z' }
+
+pub fn pear_class_name(f: File, i: i64, mut r: Report) -> i64 {
+    let name = text_of(trim_both(f.text(f.next_kind(T_STRING, i, f.n))))
+    let kind = capital(f.string(i))
+    if name.len() == 0 || name.byte(0) < 'A' || name.byte(0) > 'Z' { r.error(f, i, "StartWithCapital", "$kind name must begin with a capital letter") }
+    let parts = name.split("_")
+    let valid = true
+    for n in 1..parts.len() { if parts[n] == "" || starts_lower(parts[n]) { valid = false } }
+    if valid { return ON }
+    let b = bytes_of(name)
+    let from: u64 = 0
+    let to = b.len
+    while from < to && b[from] == '_' { from += 1 }
+    while to > from && b[to - 1] == '_' { to -= 1 }
+    if from == to {
+        r.error(f, i, "Invalid", "$kind name is not valid")
+        return ON
+    }
+    let words: Vec<str> = []
+    for w in text_of(b[from..to]).split("_") { if w != "" { words.push(capital(w)) } }
+    r.error(f, i, "Invalid", "$kind name is not valid; consider ${std.text.join(words, "_")} instead")
+    ON
+}
+
+const S_QUALIFIED: [u64; 4] = both(S_EMPTY_TOKENS, set_of([T_NS_SEPARATOR, T_STRING]))
+const S_NAMESPACE_ENDS: [u64; 4] = set_of([T_SEMICOLON, T_OPEN_CURLY_BRACKET, T_CLOSE_TAG])
+
+/// The name with its namespace that ends at token `i`.
+priv fn File.qualified_name(f: File, i: i64) -> str {
+    let parts: Vec<str> = []
+    let x = i
+    while x >= 0 && f.is_in(x, S_QUALIFIED) {
+        if !f.blank(x) { parts.push(f.string(x)) }
+        x -= 1
+    }
+    let out = ""
+    let n = parts.len()
+    while n > 0 { n -= 1; out.push(parts[n]) }
+    out
+}
+
+/// The namespace declared before token `i`; `\` for none.
+priv fn File.namespace_before(f: File, i: i64) -> str {
+    let x = f.prev_kind(T_NAMESPACE, i, 0)
+    while x >= 0 {
+        if f.k(f.code_from(x + 1)) != T_NS_SEPARATOR { return f.qualified_name(f.next_in(S_NAMESPACE_ENDS, x, f.n) - 1) }
+        x = f.prev_kind(T_NAMESPACE, x - 1, 0)
+    }
+    "\\"
+}
+
+pub fn self_member(f: File, i: i64, mut r: Report) -> i64 {
+    // Only code of a named class counts, and not that of a closure or a nameless class inside it.
+    let class: i64 = -1
+    let c = f.cond(i)
+    while c >= 0 {
+        let k = f.cond_kind(c)
+        if k == T_CLASS { class = f.conds[c.to_u64()].token.to_i64(); break }
+        if k == T_ANON_CLASS || k == T_CLOSURE { return ON }
+        c = f.cond_up(c)
+    }
+    if class < 0 { return ON }
+    let called = f.code_before(i - 1)
+    if called < 0 { return ON }
+    if f.k(called) == T_SELF {
+        if !f.is(called, "self") {
+            r.fix(f, called, "IncorrectCase", "Must use \"self::\" for local static member reference; found \"${f.string(called)}::\"")
+            return ON
+        }
+    } else if f.k(called) == T_STRING {
+        let own = f.declared_name(class) ?? ""
+        let used = f.string(called)
+        let prev = f.code_before(called - 1)
+        if prev >= 0 && f.k(prev) == T_NS_SEPARATOR {
+            used = f.qualified_name(called)
+            while used.starts_with("\\") { used = used[1..].clone() }
+            let space = f.namespace_before(class)
+            if space != "\\" { own = "$space\\$own" }
+        }
+        if own == used { r.fix(f, called, "NotUsed", "Must use \"self::\" for local static member reference") }
+    }
+    if f.k(i - 1) == T_WHITESPACE { r.fix(f, i - 1, "SpaceBefore", "Expected 0 spaces before double colon; ${f.length(i - 1)} found") }
+    if f.k(i + 1) == T_WHITESPACE { r.fix(f, i - 1, "SpaceAfter", "Expected 0 spaces after double colon; ${f.length(i + 1)} found") }
+    ON
+}

@@ -1,0 +1,378 @@
+/// The settings of the rules. Each starts at the value the original gives it; a ruleset may change it.
+/// Written by tools/gen_props.py from tools/props.txt.
+namespace whiff
+
+pub struct Props {
+    /// Generic.ControlStructures.InlineControlStructure.error
+    pub inline_error: bool = true
+    /// Generic.Files.LineEndings.eolChar
+    pub eol: str = r"\n"
+    /// Generic.Files.LineLength.lineLimit
+    pub line_limit: i64 = 80
+    /// Generic.Files.LineLength.absoluteLineLimit
+    pub absolute_line_limit: i64 = 100
+    /// Generic.Files.LineLength.ignoreComments
+    pub ignore_comments: bool = false
+    /// Generic.WhiteSpace.ScopeIndent.indent
+    pub scope_indent: i64 = 4
+    /// Generic.WhiteSpace.ScopeIndent.exact
+    pub scope_exact: bool = false
+    /// Generic.WhiteSpace.ScopeIndent.tabIndent
+    pub scope_tabs: bool = false
+    /// Generic.WhiteSpace.ScopeIndent.ignoreIndentationTokens
+    pub scope_ignored: [u64; 4] = S_NONE
+    /// Squiz.WhiteSpace.SuperfluousWhitespace.ignoreBlankLines
+    pub ignore_blank_lines: bool = false
+    /// Squiz.Functions.FunctionDeclarationArgumentSpacing.equalsSpacing
+    pub equals_spacing: i64 = 0
+    /// Squiz.Functions.FunctionDeclarationArgumentSpacing.requiredSpacesAfterOpen
+    pub argument_after_open: i64 = 0
+    /// Squiz.Functions.FunctionDeclarationArgumentSpacing.requiredSpacesBeforeClose
+    pub argument_before_close: i64 = 0
+    /// Squiz.ControlStructures.ForLoopDeclaration.requiredSpacesAfterOpen
+    pub for_after_open: i64 = 0
+    /// Squiz.ControlStructures.ForLoopDeclaration.requiredSpacesBeforeClose
+    pub for_before_close: i64 = 0
+    /// Squiz.ControlStructures.ForLoopDeclaration.ignoreNewlines
+    pub for_ignore_newlines: bool = false
+    /// Squiz.ControlStructures.ForEachLoopDeclaration.requiredSpacesAfterOpen
+    pub foreach_after_open: i64 = 0
+    /// Squiz.ControlStructures.ForEachLoopDeclaration.requiredSpacesBeforeClose
+    pub foreach_before_close: i64 = 0
+    /// Squiz.ControlStructures.ControlSignature.requiredSpacesBeforeColon
+    pub colon_spacing: i64 = 1
+    /// PSR2.Methods.FunctionCallSignature.indent
+    pub call_indent: i64 = 4
+    /// PSR2.Methods.FunctionCallSignature.allowMultipleArguments
+    pub call_multiple_arguments: bool = false
+    /// PSR2.Methods.FunctionCallSignature.requiredSpacesAfterOpen
+    pub call_after_open: i64 = 0
+    /// PSR2.Methods.FunctionCallSignature.requiredSpacesBeforeClose
+    pub call_before_close: i64 = 0
+    /// PEAR.Functions.FunctionCallSignature.indent
+    pub pear_call_indent: i64 = 4
+    /// PEAR.Functions.FunctionCallSignature.allowMultipleArguments
+    pub pear_call_multiple_arguments: bool = true
+    /// PEAR.Functions.FunctionCallSignature.requiredSpacesAfterOpen
+    pub pear_call_after_open: i64 = 0
+    /// PEAR.Functions.FunctionCallSignature.requiredSpacesBeforeClose
+    pub pear_call_before_close: i64 = 0
+    /// PSR12.ControlStructures.BooleanOperatorPlacement.allowOnly
+    pub boolean_position: str = ""
+    /// PSR12.ControlStructures.ControlStructureSpacing.indent
+    pub control_indent: i64 = 4
+    /// PSR2.ControlStructures.SwitchDeclaration.indent
+    pub switch_indent: i64 = 4
+    /// PSR2.ControlStructures.ControlStructureSpacing.requiredSpacesAfterOpen
+    pub control_after_open: i64 = 0
+    /// PSR2.ControlStructures.ControlStructureSpacing.requiredSpacesBeforeClose
+    pub control_before_close: i64 = 0
+    /// PSR2.Classes.ClassDeclaration.indent
+    pub class_indent: i64 = 4
+    /// PSR12.Classes.AnonClassDeclaration.indent
+    pub anon_class_indent: i64 = 4
+    /// PSR12.Namespaces.CompoundNamespaceDepth.maxDepth
+    pub max_depth: i64 = 2
+    /// Generic.CodeAnalysis.UnusedFunctionParameter.ignoreTypeHints
+    pub unused_ignored_types: Vec<str> = []
+    /// Generic.Formatting.MultipleStatementAlignment.error
+    pub align_error: bool = false
+    /// Generic.Formatting.MultipleStatementAlignment.maxPadding
+    pub align_max_padding: i64 = 1000
+    /// Generic.Formatting.MultipleStatementAlignment.alignAtEnd
+    pub align_at_end: bool = true
+    /// Generic.Formatting.SpaceAfterCast.spacing
+    pub after_cast: i64 = 1
+    /// Generic.Formatting.SpaceAfterCast.ignoreNewlines
+    pub after_cast_newlines: bool = false
+    /// Generic.Functions.OpeningFunctionBraceKernighanRitchie.checkFunctions
+    pub brace_functions: bool = true
+    /// Generic.Functions.OpeningFunctionBraceKernighanRitchie.checkClosures
+    pub brace_closures: bool = false
+    /// Generic.PHP.ForbiddenFunctions.forbiddenFunctions
+    pub forbidden: Vec<str> = ["sizeof=count", "delete=unset"]
+    /// Generic.PHP.ForbiddenFunctions.error
+    pub forbidden_error: bool = true
+    /// Generic.PHP.DeprecatedFunctions.error
+    pub deprecated_error: bool = true
+    /// Generic.Strings.UnnecessaryStringConcat.error
+    pub concat_error: bool = true
+    /// Generic.Strings.UnnecessaryStringConcat.allowMultiline
+    pub concat_multiline: bool = false
+    /// Generic.WhiteSpace.ArbitraryParenthesesSpacing.spacing
+    pub paren_spacing: i64 = 0
+    /// Generic.WhiteSpace.ArbitraryParenthesesSpacing.ignoreNewlines
+    pub paren_newlines: bool = false
+    /// Generic.WhiteSpace.SpreadOperatorSpacingAfter.spacing
+    pub spread_spacing: i64 = 0
+    /// Generic.WhiteSpace.SpreadOperatorSpacingAfter.ignoreNewlines
+    pub spread_newlines: bool = false
+    /// Squiz.Commenting.FunctionComment.skipIfInheritdoc
+    pub skip_inheritdoc: bool = false
+    /// Squiz.PHP.CommentedOutCode.maxPercentage
+    pub max_code_percentage: i64 = 35
+    /// Squiz.Strings.ConcatenationSpacing.spacing
+    pub concat_spacing: i64 = 0
+    /// Squiz.Strings.ConcatenationSpacing.ignoreNewlines
+    pub concat_newlines: bool = false
+    /// NormalizedArrays.Arrays.CommaAfterLast.singleLine
+    pub last_comma_single: str = r"forbid"
+    /// NormalizedArrays.Arrays.CommaAfterLast.multiLine
+    pub last_comma_multi: str = r"enforce"
+    /// NormalizedArrays.Arrays.ArrayBraceSpacing.keywordSpacing
+    pub array_keyword_spacing: str = r"0"
+    /// NormalizedArrays.Arrays.ArrayBraceSpacing.spacesWhenEmpty
+    pub array_empty_spaces: str = r"0"
+    /// NormalizedArrays.Arrays.ArrayBraceSpacing.spacesSingleLine
+    pub array_single_spaces: str = r"0"
+    /// NormalizedArrays.Arrays.ArrayBraceSpacing.spacesMultiLine
+    pub array_multi_spaces: str = r"newline"
+    /// Universal.WhiteSpace.PrecisionAlignment.indent
+    pub precision_indent: i64 = 0
+    /// Universal.WhiteSpace.PrecisionAlignment.ignoreAlignmentBefore
+    pub precision_ignored: [u64; 4] = S_NONE
+    /// Universal.WhiteSpace.PrecisionAlignment.ignoreBlankLines
+    pub precision_blank_lines: bool = true
+    /// Universal.WhiteSpace.AnonClassKeywordSpacing.spacing
+    pub anon_class_spacing: i64 = 0
+    /// Universal.Classes.ModifierKeywordOrder.order
+    pub class_modifier_order: str = r"extendability_readonly"
+    /// Universal.Constants.ModifierKeywordOrder.order
+    pub constant_modifier_order: str = r"final_visibility"
+    /// Universal.Attributes.BracketSpacing.spacing
+    pub attribute_spacing: i64 = 0
+    /// Universal.Attributes.BracketSpacing.ignoreNewlines
+    pub attribute_newlines: bool = false
+    /// WordPress.WhiteSpace.OperatorSpacing.ignoreNewlines
+    pub wp_operator_newlines: bool = true
+    /// WordPress.WhiteSpace.ObjectOperatorSpacing.ignoreNewlines
+    pub wp_object_newlines: bool = false
+    /// WordPress.WhiteSpace.ControlStructureSpacing.blank_line_check
+    pub wp_blank_line_check: bool = false
+    /// WordPress.WhiteSpace.ControlStructureSpacing.blank_line_after_check
+    pub wp_blank_line_after: bool = true
+    /// WordPress.WhiteSpace.ControlStructureSpacing.space_before_colon
+    pub wp_before_colon: str = r"required"
+    /// WordPress.Security.ValidatedSanitizedInput.check_validation_in_scope_only
+    pub wp_validated_in_scope: bool = false
+    /// WordPress.Arrays.MultipleStatementAlignment.ignoreNewlines
+    pub wp_array_newlines: bool = true
+    /// WordPress.Arrays.MultipleStatementAlignment.exact
+    pub wp_array_exact: bool = true
+    /// WordPress.Arrays.MultipleStatementAlignment.maxColumn
+    pub wp_array_max_column: i64 = 1000
+    /// WordPress.Arrays.MultipleStatementAlignment.alignMultilineItems
+    pub wp_array_multiline: str = r"always"
+    /// WordPress.Arrays.ArrayIndentation.tabIndent
+    pub wp_array_tabs: bool = true
+    /// WordPress.Arrays.ArrayDeclarationSpacing.allow_single_item_single_line_explicit_key_arrays
+    pub wp_single_explicit: bool = true
+    /// WordPress.Arrays.ArrayDeclarationSpacing.allow_single_item_single_line_associative_arrays
+    pub wp_single_associative: bool = true
+    /// WordPress.Utils.I18nTextDomainFixer.old_text_domain
+    pub wp_old_domains: Vec<str> = []
+    /// WordPress.Utils.I18nTextDomainFixer.new_text_domain
+    pub wp_new_domain: str = ""
+    /// WordPress.WP.PostsPerPage.posts_per_page
+    pub wp_posts_per_page: i64 = 100
+    /// WordPress.WP.I18n.text_domain
+    pub wp_text_domains: Vec<str> = []
+    /// WordPress.Files.FileName.is_theme
+    pub wp_is_theme: bool = false
+    /// WordPress.Files.FileName.strict_class_file_names
+    pub wp_strict_class_files: bool = true
+    /// WordPress.Security.NonceVerification.customNonceVerificationFunctions
+    pub wp_nonce_functions: Vec<str> = []
+    /// WordPress.PHP.NoSilencedErrors.context_length
+    pub wp_silence_context: i64 = 6
+    /// WordPress.PHP.NoSilencedErrors.usePHPFunctionsList
+    pub wp_silence_list: bool = true
+    /// WordPress.PHP.NoSilencedErrors.customAllowedFunctionsList
+    pub wp_silence_custom: Vec<str> = []
+    /// WordPress.WP.Capabilities.custom_capabilities
+    pub wp_capabilities: Vec<str> = []
+    /// WordPress.NamingConventions.PrefixAllGlobals.prefixes
+    pub wp_prefixes: Vec<str> = []
+    /// WordPress.WP.CronInterval.min_interval
+    pub wp_min_interval: i64 = 900
+    /// WordPress.DB.DirectDatabaseQuery.customCacheGetFunctions
+    pub wp_cache_get: Vec<str> = []
+    /// WordPress.DB.DirectDatabaseQuery.customCacheSetFunctions
+    pub wp_cache_set: Vec<str> = []
+    /// WordPress.DB.DirectDatabaseQuery.customCacheDeleteFunctions
+    pub wp_cache_delete: Vec<str> = []
+    /// WordPress.NamingConventions.ValidVariableName.allowed_custom_properties
+    pub wp_properties: Vec<str> = []
+    /// WordPress.NamingConventions.ValidHookName.additionalWordDelimiters
+    pub wp_hook_delimiters: str = ""
+    /// WordPress.WP.GlobalVariablesOverride.treat_files_as_scoped
+    pub wp_files_scoped: bool = false
+    /// WordPress.Security.EscapeOutput.customEscapingFunctions
+    pub wp_escaping: Vec<str> = []
+    /// WordPress.Security.EscapeOutput.customAutoEscapedFunctions
+    pub wp_auto_escaped: Vec<str> = []
+    /// WordPress.Security.EscapeOutput.customPrintingFunctions
+    pub wp_printing: Vec<str> = []
+    /// *.exclude
+    pub wp_excluded: Vec<(str, Vec<str>)> = []
+    /// *.customSanitizingFunctions
+    pub wp_sanitizing: Vec<(str, Vec<str>)> = []
+    /// *.customUnslashingSanitizingFunctions
+    pub wp_unslash_sanitizing: Vec<(str, Vec<str>)> = []
+    /// *.custom_test_classes
+    pub wp_test_classes: Vec<(str, Vec<str>)> = []
+    /// *.minimum_wp_version
+    pub wp_minimum: Vec<(str, Vec<str>)> = []
+    /// Squiz.Commenting.FunctionComment.minimumVisibility
+    pub comment_visibility: str = r"private"
+    /// Squiz.Commenting.FunctionComment.specialMethods
+    pub special_methods: Vec<str> = ["__construct", "__destruct"]
+    /// WordPress.WhiteSpace.OperatorSpacing.ignoreSpacingBeforeAssignments
+    pub wp_operator_assignments: bool = true
+    /// Config.WordPress.minimum_wp_version
+    pub config_minimum: str = ""
+    /// Config.WordPress.prefixes
+    pub config_prefixes: str = ""
+    /// Config.WordPress.text_domain
+    pub config_domain: str = ""
+}
+
+/// Changes a setting of a rule; false when this program has no such setting.
+pub fn Props.set(mut p: Props, rule: str, name: str, text: str, items: Vec<str>) -> bool {
+    let v = text.trim().clone()
+    match "$rule.$name" {
+        "Generic.ControlStructures.InlineControlStructure.error" => { p.inline_error = is_true(v) },
+        "Generic.Files.LineEndings.eolChar" => { p.eol = v },
+        "Generic.Files.LineLength.lineLimit" => { p.line_limit = number(v) },
+        "Generic.Files.LineLength.absoluteLineLimit" => { p.absolute_line_limit = number(v) },
+        "Generic.Files.LineLength.ignoreComments" => { p.ignore_comments = is_true(v) },
+        "Generic.WhiteSpace.ScopeIndent.indent" => { p.scope_indent = number(v) },
+        "Generic.WhiteSpace.ScopeIndent.exact" => { p.scope_exact = is_true(v) },
+        "Generic.WhiteSpace.ScopeIndent.tabIndent" => { p.scope_tabs = is_true(v) },
+        "Generic.WhiteSpace.ScopeIndent.ignoreIndentationTokens" => {
+            p.scope_ignored = S_NONE
+            for i in items { if token_kind(i) is .Some(k) { p.scope_ignored = both(p.scope_ignored, set_of([k])) } }
+        },
+        "Squiz.WhiteSpace.SuperfluousWhitespace.ignoreBlankLines" => { p.ignore_blank_lines = is_true(v) },
+        "Squiz.Functions.FunctionDeclarationArgumentSpacing.equalsSpacing" => { p.equals_spacing = number(v) },
+        "Squiz.Functions.FunctionDeclarationArgumentSpacing.requiredSpacesAfterOpen" => { p.argument_after_open = number(v) },
+        "Squiz.Functions.FunctionDeclarationArgumentSpacing.requiredSpacesBeforeClose" => { p.argument_before_close = number(v) },
+        "Squiz.ControlStructures.ForLoopDeclaration.requiredSpacesAfterOpen" => { p.for_after_open = number(v) },
+        "Squiz.ControlStructures.ForLoopDeclaration.requiredSpacesBeforeClose" => { p.for_before_close = number(v) },
+        "Squiz.ControlStructures.ForLoopDeclaration.ignoreNewlines" => { p.for_ignore_newlines = is_true(v) },
+        "Squiz.ControlStructures.ForEachLoopDeclaration.requiredSpacesAfterOpen" => { p.foreach_after_open = number(v) },
+        "Squiz.ControlStructures.ForEachLoopDeclaration.requiredSpacesBeforeClose" => { p.foreach_before_close = number(v) },
+        "Squiz.ControlStructures.ControlSignature.requiredSpacesBeforeColon" => { p.colon_spacing = number(v) },
+        "PSR2.Methods.FunctionCallSignature.indent" => { p.call_indent = number(v) },
+        "PSR2.Methods.FunctionCallSignature.allowMultipleArguments" => { p.call_multiple_arguments = is_true(v) },
+        "PSR2.Methods.FunctionCallSignature.requiredSpacesAfterOpen" => { p.call_after_open = number(v) },
+        "PSR2.Methods.FunctionCallSignature.requiredSpacesBeforeClose" => { p.call_before_close = number(v) },
+        "PEAR.Functions.FunctionCallSignature.indent" => { p.pear_call_indent = number(v) },
+        "PEAR.Functions.FunctionCallSignature.allowMultipleArguments" => { p.pear_call_multiple_arguments = is_true(v) },
+        "PEAR.Functions.FunctionCallSignature.requiredSpacesAfterOpen" => { p.pear_call_after_open = number(v) },
+        "PEAR.Functions.FunctionCallSignature.requiredSpacesBeforeClose" => { p.pear_call_before_close = number(v) },
+        "PSR12.ControlStructures.BooleanOperatorPlacement.allowOnly" => { p.boolean_position = v },
+        "PSR12.ControlStructures.ControlStructureSpacing.indent" => { p.control_indent = number(v) },
+        "PSR2.ControlStructures.SwitchDeclaration.indent" => { p.switch_indent = number(v) },
+        "PSR2.ControlStructures.ControlStructureSpacing.requiredSpacesAfterOpen" => { p.control_after_open = number(v) },
+        "PSR2.ControlStructures.ControlStructureSpacing.requiredSpacesBeforeClose" => { p.control_before_close = number(v) },
+        "PSR2.Classes.ClassDeclaration.indent" => { p.class_indent = number(v) },
+        "PSR12.Classes.AnonClassDeclaration.indent" => { p.anon_class_indent = number(v) },
+        "PSR12.Namespaces.CompoundNamespaceDepth.maxDepth" => { p.max_depth = number(v) },
+        "Generic.CodeAnalysis.UnusedFunctionParameter.ignoreTypeHints" => { p.unused_ignored_types = items.clone() },
+        "Generic.Formatting.MultipleStatementAlignment.error" => { p.align_error = is_true(v) },
+        "Generic.Formatting.MultipleStatementAlignment.maxPadding" => { p.align_max_padding = number(v) },
+        "Generic.Formatting.MultipleStatementAlignment.alignAtEnd" => { p.align_at_end = is_true(v) },
+        "Generic.Formatting.SpaceAfterCast.spacing" => { p.after_cast = number(v) },
+        "Generic.Formatting.SpaceAfterCast.ignoreNewlines" => { p.after_cast_newlines = is_true(v) },
+        "Generic.Functions.OpeningFunctionBraceKernighanRitchie.checkFunctions" => { p.brace_functions = is_true(v) },
+        "Generic.Functions.OpeningFunctionBraceKernighanRitchie.checkClosures" => { p.brace_closures = is_true(v) },
+        "Generic.PHP.ForbiddenFunctions.forbiddenFunctions" => { p.forbidden = items.clone() },
+        "Generic.PHP.ForbiddenFunctions.error" => { p.forbidden_error = is_true(v) },
+        "Generic.PHP.DeprecatedFunctions.error" => { p.deprecated_error = is_true(v) },
+        "Generic.Strings.UnnecessaryStringConcat.error" => { p.concat_error = is_true(v) },
+        "Generic.Strings.UnnecessaryStringConcat.allowMultiline" => { p.concat_multiline = is_true(v) },
+        "Generic.WhiteSpace.ArbitraryParenthesesSpacing.spacing" => { p.paren_spacing = number(v) },
+        "Generic.WhiteSpace.ArbitraryParenthesesSpacing.ignoreNewlines" => { p.paren_newlines = is_true(v) },
+        "Generic.WhiteSpace.SpreadOperatorSpacingAfter.spacing" => { p.spread_spacing = number(v) },
+        "Generic.WhiteSpace.SpreadOperatorSpacingAfter.ignoreNewlines" => { p.spread_newlines = is_true(v) },
+        "Squiz.Commenting.FunctionComment.skipIfInheritdoc" => { p.skip_inheritdoc = is_true(v) },
+        "Squiz.PHP.CommentedOutCode.maxPercentage" => { p.max_code_percentage = number(v) },
+        "Squiz.Strings.ConcatenationSpacing.spacing" => { p.concat_spacing = number(v) },
+        "Squiz.Strings.ConcatenationSpacing.ignoreNewlines" => { p.concat_newlines = is_true(v) },
+        "NormalizedArrays.Arrays.CommaAfterLast.singleLine" => { p.last_comma_single = v },
+        "NormalizedArrays.Arrays.CommaAfterLast.multiLine" => { p.last_comma_multi = v },
+        "NormalizedArrays.Arrays.ArrayBraceSpacing.keywordSpacing" => { p.array_keyword_spacing = v },
+        "NormalizedArrays.Arrays.ArrayBraceSpacing.spacesWhenEmpty" => { p.array_empty_spaces = v },
+        "NormalizedArrays.Arrays.ArrayBraceSpacing.spacesSingleLine" => { p.array_single_spaces = v },
+        "NormalizedArrays.Arrays.ArrayBraceSpacing.spacesMultiLine" => { p.array_multi_spaces = v },
+        "Universal.WhiteSpace.PrecisionAlignment.indent" => { p.precision_indent = number(v) },
+        "Universal.WhiteSpace.PrecisionAlignment.ignoreAlignmentBefore" => {
+            p.precision_ignored = S_NONE
+            for i in items { if token_kind(i) is .Some(k) { p.precision_ignored = both(p.precision_ignored, set_of([k])) } }
+        },
+        "Universal.WhiteSpace.PrecisionAlignment.ignoreBlankLines" => { p.precision_blank_lines = is_true(v) },
+        "Universal.WhiteSpace.AnonClassKeywordSpacing.spacing" => { p.anon_class_spacing = number(v) },
+        "Universal.Classes.ModifierKeywordOrder.order" => { p.class_modifier_order = v },
+        "Universal.Constants.ModifierKeywordOrder.order" => { p.constant_modifier_order = v },
+        "Universal.Attributes.BracketSpacing.spacing" => { p.attribute_spacing = number(v) },
+        "Universal.Attributes.BracketSpacing.ignoreNewlines" => { p.attribute_newlines = is_true(v) },
+        "WordPress.WhiteSpace.OperatorSpacing.ignoreNewlines" => { p.wp_operator_newlines = is_true(v) },
+        "WordPress.WhiteSpace.ObjectOperatorSpacing.ignoreNewlines" => { p.wp_object_newlines = is_true(v) },
+        "WordPress.WhiteSpace.ControlStructureSpacing.blank_line_check" => { p.wp_blank_line_check = is_true(v) },
+        "WordPress.WhiteSpace.ControlStructureSpacing.blank_line_after_check" => { p.wp_blank_line_after = is_true(v) },
+        "WordPress.WhiteSpace.ControlStructureSpacing.space_before_colon" => { p.wp_before_colon = v },
+        "WordPress.Security.ValidatedSanitizedInput.check_validation_in_scope_only" => { p.wp_validated_in_scope = is_true(v) },
+        "WordPress.Arrays.MultipleStatementAlignment.ignoreNewlines" => { p.wp_array_newlines = is_true(v) },
+        "WordPress.Arrays.MultipleStatementAlignment.exact" => { p.wp_array_exact = is_true(v) },
+        "WordPress.Arrays.MultipleStatementAlignment.maxColumn" => { p.wp_array_max_column = number(v) },
+        "WordPress.Arrays.MultipleStatementAlignment.alignMultilineItems" => { p.wp_array_multiline = v },
+        "WordPress.Arrays.ArrayIndentation.tabIndent" => { p.wp_array_tabs = is_true(v) },
+        "WordPress.Arrays.ArrayDeclarationSpacing.allow_single_item_single_line_explicit_key_arrays" => { p.wp_single_explicit = is_true(v) },
+        "WordPress.Arrays.ArrayDeclarationSpacing.allow_single_item_single_line_associative_arrays" => { p.wp_single_associative = is_true(v) },
+        "WordPress.Utils.I18nTextDomainFixer.old_text_domain" => { p.wp_old_domains = items.clone() },
+        "WordPress.Utils.I18nTextDomainFixer.new_text_domain" => { p.wp_new_domain = v },
+        "WordPress.WP.PostsPerPage.posts_per_page" => { p.wp_posts_per_page = number(v) },
+        "WordPress.WP.I18n.text_domain" => { p.wp_text_domains = items.clone() },
+        "WordPress.Files.FileName.is_theme" => { p.wp_is_theme = is_true(v) },
+        "WordPress.Files.FileName.strict_class_file_names" => { p.wp_strict_class_files = is_true(v) },
+        "WordPress.Security.NonceVerification.customNonceVerificationFunctions" => { p.wp_nonce_functions = items.clone() },
+        "WordPress.PHP.NoSilencedErrors.context_length" => { p.wp_silence_context = number(v) },
+        "WordPress.PHP.NoSilencedErrors.usePHPFunctionsList" => { p.wp_silence_list = is_true(v) },
+        "WordPress.PHP.NoSilencedErrors.customAllowedFunctionsList" => { p.wp_silence_custom = items.clone() },
+        "WordPress.WP.Capabilities.custom_capabilities" => { p.wp_capabilities = items.clone() },
+        "WordPress.NamingConventions.PrefixAllGlobals.prefixes" => { p.wp_prefixes = items.clone() },
+        "WordPress.WP.CronInterval.min_interval" => { p.wp_min_interval = number(v) },
+        "WordPress.DB.DirectDatabaseQuery.customCacheGetFunctions" => { p.wp_cache_get = items.clone() },
+        "WordPress.DB.DirectDatabaseQuery.customCacheSetFunctions" => { p.wp_cache_set = items.clone() },
+        "WordPress.DB.DirectDatabaseQuery.customCacheDeleteFunctions" => { p.wp_cache_delete = items.clone() },
+        "WordPress.NamingConventions.ValidVariableName.allowed_custom_properties" => { p.wp_properties = items.clone() },
+        "WordPress.NamingConventions.ValidHookName.additionalWordDelimiters" => { p.wp_hook_delimiters = v },
+        "WordPress.WP.GlobalVariablesOverride.treat_files_as_scoped" => { p.wp_files_scoped = is_true(v) },
+        "WordPress.Security.EscapeOutput.customEscapingFunctions" => { p.wp_escaping = items.clone() },
+        "WordPress.Security.EscapeOutput.customAutoEscapedFunctions" => { p.wp_auto_escaped = items.clone() },
+        "WordPress.Security.EscapeOutput.customPrintingFunctions" => { p.wp_printing = items.clone() },
+        "Squiz.Commenting.FunctionComment.minimumVisibility" => { p.comment_visibility = v },
+        "Squiz.Commenting.FunctionComment.specialMethods" => { p.special_methods = items.clone() },
+        "WordPress.WhiteSpace.OperatorSpacing.ignoreSpacingBeforeAssignments" => { p.wp_operator_assignments = is_true(v) },
+        "Config.WordPress.minimum_wp_version" => { p.config_minimum = v },
+        "Config.WordPress.prefixes" => { p.config_prefixes = v },
+        "Config.WordPress.text_domain" => { p.config_domain = v },
+        _ => match name {
+            "exclude" => p.wp_excluded.push((rule.clone(), if items.len() > 0 { items.clone() } else { [v] })),
+            "customSanitizingFunctions" => p.wp_sanitizing.push((rule.clone(), if items.len() > 0 { items.clone() } else { [v] })),
+            "customUnslashingSanitizingFunctions" => p.wp_unslash_sanitizing.push((rule.clone(), if items.len() > 0 { items.clone() } else { [v] })),
+            "custom_test_classes" => p.wp_test_classes.push((rule.clone(), if items.len() > 0 { items.clone() } else { [v] })),
+            "minimum_wp_version" => p.wp_minimum.push((rule.clone(), if items.len() > 0 { items.clone() } else { [v] })),
+            _ => return false,
+        },
+    }
+    true
+}
+
+/// What a ruleset gave rule `rule` for a setting that many rules have.
+pub fn shared_setting(list: [(str, Vec<str>)], rule: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (name, items) in list { if name == rule { out = items.clone() } }
+    out
+}

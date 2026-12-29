@@ -1,0 +1,239 @@
+/// The rules of the WordPress standards about arrays.
+///
+/// Ported from WordPress Coding Standards 3.4.1, (c) 2009 John Godley and contributors. MIT, see LICENSE.
+namespace whiff
+
+const S_GAPS: [u64; 4] = set_of([T_WHITESPACE, T_DOC_COMMENT_WHITESPACE])
+const S_NOTES_OF: [u64; 4] = both(S_PHPCS_COMMENT_TOKENS, set_of([T_COMMENT]))
+
+pub fn array_declaration(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let Some((open, close)) = f.array_ends(i) else { return ON }
+    let items = f.args_of(i, 0)
+    if f.line(open) == f.line(close) {
+        let single = p.wp_single_explicit && p.wp_single_associative
+        if items.len() == (if single { 1 } else { 0 }) { return ON }
+        let keyed = false
+        for item in items { if f.double_arrow(item.start, item.end) >= 0 { keyed = true; break } }
+        if !keyed { return ON }
+        if f.wrong_gap(close, f.prev_not(S_SPACE, close - 1, 0), NEWLINE) is .Some(g) {
+            r.error_if(f, close, g.fixable, "AssociativeArrayFound", "When ${if single { "a multi-item" } else { "an" }} array is declared with explicit keys, each value should start on ${g.want}.")
+        }
+        return ON
+    }
+    let last = open
+    for item in items {
+        let end = item.end + 1
+        let first = f.next_not(S_GAPS, item.start, end)
+        if f.line(first) == f.line(last) && f.is_in(first, S_NOTES_OF) {
+            let x = first
+            let head = trim_start(f.text(x))
+            if head.len > 1 && head[0] == '/' && head[1] == '*' {
+                while f.is_in(x, S_NOTES_OF) && !ends_comment(f.text(x)) && x + 1 < end { x += 1 }
+                if f.line(x) != f.line(last) { last = x }
+            }
+            let next = f.next_not(S_GAPS, x + 1, end)
+            if next < 0 { last = end; continue }
+            if f.line(next) != f.line(first) { first = next }
+        }
+        if first < 0 { last = end; continue }
+        if f.line(last) == f.line(first) && f.wrong_gap(first, last, NEWLINE) is .Some(g) {
+            r.error_if(f, first, g.fixable, "ArrayItemNoNewLine", "Each item in a multi-line array must be on ${g.want}. Found: ${g.found}")
+        }
+        last = end
+    }
+    ON
+}
+
+priv fn ends_comment(b: [u8]) -> bool {
+    let t = rtrim(b)
+    t.len > 1 && t[t.len - 2] == '*' && t[t.len - 1] == '/'
+}
+
+/// How far the line of token `i` is indented.
+priv fn File.item_indent(f: File, i: i64) -> i64 {
+    let x = i
+    while x > 0 && f.column(x) != 1 { x -= 1 }
+    if f.is_in(x, S_GAPS) { f.length(x) } else if f.k(x) == T_COMMENT { f.indent(x) } else { 0 }
+}
+
+const S_KEEP_INDENT: [u64; 4] = set_of([T_HEREDOC, T_NOWDOC, T_END_HEREDOC, T_END_NOWDOC, T_INLINE_HTML])
+
+/// Whether the token goes on with text whose indentation belongs to it.
+priv fn File.keeps_indent(f: File, i: i64) -> bool {
+    if f.is_in(i, S_KEEP_INDENT) { return true }
+    if f.k(i) != T_CONSTANT_ENCAPSED_STRING && f.k(i) != T_DOUBLE_QUOTED_STRING { return false }
+    let t = f.text(i)
+    t.len == 1 && (t[0] == '\'' || t[0] == '"') || t.len == 0 || (t[0] != '\'' && t[0] != '"')
+}
+
+pub fn array_indentation(f: File, i: i64, mut r: Report) -> i64 {
+    let Some((open, close)) = f.array_ends(i) else { return ON }
+    if f.line(open) == f.line(close) { return ON }
+    let base = f.item_indent(open)
+    let found = f.column(close) - 1
+    if found != base {
+        let fixable = found == 0 || (f.k(close - 1) == T_WHITESPACE && f.column(close - 1) == 1)
+        r.error_if(f, close, fixable, "CloseBraceNotAligned", "Array closer not aligned correctly; expected $base space(s) but found $found")
+    }
+    let want = base + if f.tab_width > 0 { f.tab_width } else { 4 }
+    let last = open
+    for item in f.args_of(i, 0) {
+        let end = item.end + 1
+        let first = f.next_not(S_GAPS, item.start, end)
+        if first >= 0 && f.k(first) == T_COMMENT && f.line(first) == f.line(last) { first = f.next_not(both(S_GAPS, set_of([T_COMMENT])), first + 1, end) }
+        if first < 0 { last = end; continue }
+        if f.line(first) == f.line(last) { return close }
+        last = end
+        if f.column(first) != 1 {
+            let x = first - 1
+            while f.column(x) != 1 { x -= 1 }
+            if f.k(x) != T_WHITESPACE { continue }
+        }
+        let at = f.column(first) - 1
+        if at != want { r.fix(f, first, "ItemNotAligned", "Array item not aligned correctly; expected $want spaces but found $at") }
+        if f.line(first) == f.line(item.end) { continue }
+        let x = first + 1
+        while x <= item.end && !(f.line(x) != f.line(first) && f.column(x) == 1 && !f.keeps_indent(x)) { x += 1 }
+        let second = f.next_not(S_GAPS, x, end)
+        if second < 0 {
+            if f.line(item.end) != f.line(end) && f.k(end) == T_COMMA && f.column(end) - 1 != want {
+                r.fix(f, end, "MultiLineArrayItemCommaNotAligned", "Comma after multi-line array item not aligned correctly; expected $want spaces, but found ${f.column(end) - 1}")
+            }
+            continue
+        }
+        let at2 = f.item_indent(second)
+        let want2 = want + std.num.max(at2 - at, 0)
+        if at2 != want2 { r.fix(f, second, "MultiLineArrayItemNotAligned", "Multi-line array item not aligned correctly; expected $want2 spaces, but found $at2") }
+    }
+    ON
+}
+
+pub fn array_key_spacing(f: File, i: i64, mut r: Report) -> i64 {
+    let close = f.bracket_closer(i)
+    if close < 0 { return ON }
+    let first = f.next_not(S_SPACE, i + 1, f.n)
+    if first == close {
+        if f.wrong_gap(i, close, 0) is .Some(g) {
+            r.error_if(f, i, g.fixable, "SpacesBetweenBrackets", "There should be ${g.want} between the square brackets for an array assignment without an explicit key. Found: ${g.found}")
+        }
+        return ON
+    }
+    let key = first
+    if f.k(key) == T_MINUS || f.k(key) == T_PLUS { key = f.next_not(S_SPACE, key + 1, f.n) }
+    let plain = (f.k(key) == T_CONSTANT_ENCAPSED_STRING || f.k(key) == T_LNUMBER) && f.next_not(S_SPACE, key + 1, f.n) == close
+    let after = f.k(i + 1) == T_WHITESPACE
+    let before = f.k(close - 1) == T_WHITESPACE
+    if plain {
+        if after || before { r.fix(f, i, "SpacesAroundArrayKeys", "Array keys must NOT be surrounded by spaces if they only contain a string or an integer.") }
+        return ON
+    }
+    if !after || !before { r.fix(f, i, "NoSpacesAroundArrayKeys", "Array keys must be surrounded by spaces unless they contain a string or an integer.") }
+    if after && f.wrong_gap(i, first, 1) is .Some(g) {
+        r.error_if(f, i, g.fixable, "TooMuchSpaceBeforeKey", "There should be exactly ${g.want} before the array key. Found: ${g.found}")
+    }
+    if before {
+        let last = f.prev_not(S_SPACE, close - 1, 0)
+        if f.wrong_gap(last, close, 1) is .Some(g) {
+            r.error_if(f, last, g.fixable, "TooMuchSpaceAfterKey", "There should be exactly ${g.want} after the array key. Found: ${g.found}")
+        }
+    }
+    ON
+}
+
+/// An array item with a key: its arrow, the last token of the key, and the column where that ends.
+@derive(Copy)
+struct Keyed { arrow: i64, last: i64, column: i64, single: bool }
+
+/// Whether items of more than one line are lined up too, by the setting `alignMultilineItems`.
+priv fn aligns_long_items(setting: str, long: i64, all: i64) -> Option<bool> {
+    if setting == "always" { return .Some(true) }
+    if setting == "never" { return .Some(false) }
+    let b = bytes_of(setting)
+    let e = b.len
+    while e > 0 && b[e - 1] == '%' { e -= 1 }
+    let n: u64 = 0
+    while n < e && (b[n] == '=' || b[n] == '<' || b[n] == '>' || b[n] == '!') { n += 1 }
+    if n == e || e - n > 3 || (b[n] == '0' && e - n > 2) { return .None }
+    for c in b[n..e] { if c < '0' || c > '9' { return .None } }
+    let limit = number(text_of(b[n..e]))
+    if limit > 100 { return .None }
+    let share = (long * 200 + all) / (all * 2)
+    match text_of(b[0..n]) {
+        "<" => .Some(share < limit), "<=" => .Some(share <= limit), ">" => .Some(share > limit), ">=" => .Some(share >= limit),
+        "==" | "=" => .Some(share == limit), "!=" | "<>" => .Some(share != limit), _ => .None,
+    }
+}
+
+priv fn count_column(mut list: Vec<(i64, i64)>, column: i64) {
+    for n in 0..list.len() { if list[n].0 == column { list[n].1 += 1; return } }
+    list.push((column, 1))
+}
+
+pub fn array_arrows(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let Some((open, close)) = f.array_ends(i) else { return ON }
+    let items = f.args_of(i, 0)
+    if items.len() == 0 { return ON }
+    if f.line(open) == f.line(close) {
+        let x = f.next_kind(T_DOUBLE_ARROW, open + 1, close)
+        while x >= 0 {
+            if f.k(x - 1) == T_WHITESPACE && f.length(x - 1) != 1 {
+                r.warn_fix(f, x, "SpaceBeforeDoubleArrow", "Expected 1 space between \"${f.string(x - 2)}\" and double arrow; ${f.length(x - 1)} found")
+            }
+            x = f.next_kind(T_DOUBLE_ARROW, x + 1, close)
+        }
+        return close + 1
+    }
+    let most = p.wp_array_max_column
+    let keyed: Vec<Keyed> = []
+    let long: i64 = 0
+    for item in items {
+        let arrow = f.double_arrow(item.start, item.end)
+        if arrow < 0 { continue }
+        let last = f.prev_not(S_SPACE, arrow - 1, item.start)
+        if p.wp_array_newlines && f.line(last) != f.line(arrow) { continue }
+        let single = f.line(last) == f.line(item.end)
+        if !single { long += 1 }
+        keyed.push(Keyed { arrow, last, column: f.column(last) + f.length(last) - 1, single })
+    }
+    let setting = aligns_long_items(p.wp_array_multiline, long, items.len().to_i64())
+    if setting is .None {
+        let text = "Invalid property value passed: \"${p.wp_array_multiline}\"."
+        let told = false
+        for x in r.findings { if x.code == "InvalidPropertyPassed" { told = x.text.starts_with(text) } }
+        if !told {
+            r.error(f, 0, "InvalidPropertyPassed", "Invalid property value passed: \"${p.wp_array_multiline}\". The value for the \"alignMultilineItems\" property for the \"WordPress.Arrays.MultipleStatementAlignment\" sniff should be either \"always\", \"never\" or an comparison operator + a number between 0 and 100.")
+        }
+    }
+    let align_long = setting ?? true
+    let widest: i64 = -1
+    let widest_single: i64 = -1
+    let columns: Vec<(i64, i64)> = []
+    for x in keyed {
+        if align_long || x.single { count_column(mut columns, f.column(x.arrow)) }
+        if x.column + 2 > most { continue }
+        widest = std.num.max(widest, x.column)
+        if x.single { widest_single = std.num.max(widest_single, x.column) }
+    }
+    if widest < 0 { return ON }
+    let want = 2 + if !align_long && widest_single >= 0 { widest_single } else { widest }
+    if !p.wp_array_exact && columns.len() > 0 {
+        let top: i64 = 0
+        for c in columns { top = std.num.max(top, c.1) }
+        if top > 1 || keyed.len() == 1 { for c in columns { if c.1 == top && c.0 > want && c.0 <= most { want = c.0; break } } }
+    }
+    for x in keyed {
+        let same_line = f.line(x.arrow) == f.line(x.last)
+        if f.column(x.arrow) == want && same_line { continue }
+        let before = if f.k(x.arrow - 1) != T_WHITESPACE { 0 } else if !same_line { NEWLINE } else { f.length(x.arrow - 1) }
+        let odd = !align_long && !x.single
+        if x.column + 2 > most || odd {
+            if x.column + 2 == f.column(x.arrow) && same_line { continue }
+            let code = "${if odd { "MultilineItem" } else { "LongIndex" }}${if before == 0 { "NoSpace" } else { "Space" }}BeforeDoubleArrow"
+            r.warn_fix(f, x.arrow, code, "Expected 1 space between \"${f.string(x.last)}\" and double arrow; ${gap(before)} found.")
+            continue
+        }
+        let space = want - f.column(x.last) - f.length(x.last)
+        r.warn_fix(f, x.arrow, "DoubleArrowNotAligned", "Array double arrow not aligned correctly; expected $space space(s) between \"${f.string(x.last)}\" and double arrow, but found ${gap(before)}.")
+    }
+    ON
+}

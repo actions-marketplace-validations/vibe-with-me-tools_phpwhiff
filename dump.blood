@@ -1,0 +1,62 @@
+/// Prints tokens with every link, for comparing with PHP_CodeSniffer.
+namespace whiff
+
+priv fn put(mut out: std.bytes.Bytes, name: str, v: i32) {
+    if v < 0 { return }
+    out.push_str(name)
+    out.push_i64(v.to_i64())
+}
+
+/// One line for each token.
+pub fn File.dump(f: File, mut out: std.bytes.Bytes) {
+    out.push_str("== ")
+    out.push_str(f.path)
+    out.push_byte('\n')
+    for i in 0..f.tokens.len() {
+        let t = f.tokens[i]
+        out.push_u64(i)
+        out.push_byte(' ')
+        out.push_str(TOKEN_NAMES[f.kinds[i].to_u64()])
+        put(mut out, " l", t.line)
+        put(mut out, " c", t.column)
+        put(mut out, " n", t.length)
+        put(mut out, " v", t.level)
+        put(mut out, " b", (t.end - t.start).to_i32())
+        put(mut out, " o", (t.to - t.from).to_i32())
+        put(mut out, " sc", t.scope_condition)
+        put(mut out, " so", t.scope_opener)
+        put(mut out, " sx", t.scope_closer)
+        put(mut out, " pw", t.paren_owner)
+        put(mut out, " po", t.paren_opener)
+        put(mut out, " px", t.paren_closer)
+        put(mut out, " bo", t.bracket_opener)
+        put(mut out, " bx", t.bracket_closer)
+        put(mut out, " ao", t.attribute_opener)
+        put(mut out, " ax", t.attribute_closer)
+        let n = t.nest
+        while n >= 0 {
+            put(mut out, " N", f.nests[n.to_u64()].token)
+            n = f.nests[n.to_u64()].up
+        }
+        let c = t.cond
+        while c >= 0 {
+            put(mut out, " C", f.conds[c.to_u64()].token)
+            c = f.conds[c.to_u64()].up
+        }
+        out.push_byte('\n')
+    }
+    for l in 0..f.ignored.len() {
+        if f.ignored[l] == 0 { continue }
+        let g = f.ignores[f.ignored[l].to_u64()]
+        out.push_str("ignore ")
+        out.push_u64(l)
+        if g.all { out.push_str(" .all") }
+        let codes = g.codes.clone()
+        codes.sort()
+        for c in codes { out.push_byte(' '); out.push_str(c) }
+        let except = g.except.clone()
+        except.sort()
+        for c in except { out.push_str(" !"); out.push_str(c) }
+        out.push_byte('\n')
+    }
+}

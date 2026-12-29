@@ -1,0 +1,366 @@
+/// The WordPress rules about texts to translate. A port of WordPressCS (MIT licence).
+/// Copyright (c) 2009 John Godley and contributors
+namespace whiff
+
+const LOOSE_MARK: str = "(?<!%)%[+-]?$SIZES[bcdeEfFgGhHosuxX]"
+const MARK: str = "(?<!%)%(?:[0-9]+\\$$)?[+-]?$SIZES[bcdeEfFgGhHosuxX]"
+
+/// The parameters of each sort of call, in their order.
+priv fn parameters_of(kind: str) -> Vec<str> {
+    match kind {
+        "simple" => ["text", "domain"],
+        "context" => ["text", "context", "domain"],
+        "number" => ["single", "plural", "number", "domain"],
+        "number_context" => ["single", "plural", "number", "context", "domain"],
+        "noopnumber" => ["singular", "plural", "domain"],
+        _ => ["singular", "plural", "context", "domain"],
+    }
+}
+
+priv fn is_text_parameter(name: str) -> bool { name == "text" || name == "single" || name == "singular" || name == "plural" }
+
+pub fn i18n(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let typo = f.is(i, "_")
+    if !typo && r.lists_at(f, i) & W_I18N == 0 { return ON }
+    if f.global_call(i) < 0 { return ON }
+    if typo {
+        r.error(f, i, "SingleUnderscoreGetTextFunction", "Found single-underscore \"_()\" function when double-underscore expected.")
+        return ON
+    }
+    let domains: Vec<str> = []
+    if p.config_domain != "" { for x in p.config_domain.split(",") { if x.trim().len() > 0 && x.trim() != "0" { domains.push(x.trim().clone()) } } }
+    if domains.len() == 0 { domains = p.wp_text_domains.clone() }
+    let call = lower_text(f.text(i))
+    if call == "translate" || call == "translate_with_gettext_context" {
+        r.warn(f, i, "LowLevelTranslationFunction", "Use of the \"$call()\" function is reserved for low-level API usage.")
+    }
+    let kind = ""
+    for (name, sort) in I18N_CALLS { if name == call { kind = sort.clone(); break } }
+    let names = parameters_of(kind)
+    let args = f.args_of(i, 0)
+    if args.len() == 0 {
+        if f.k(f.code_from(f.code_from(i + 1) + 1)) != T_ELLIPSIS {
+            for name in names { r.error(f, i, "MissingArg${capital(name)}", "Missing $$$name parameter in function call to $call().") }
+        }
+        return ON
+    }
+    if args.len() > names.len() {
+        r.error(f, i, "TooManyFunctionArgs", "Too many parameters passed to function \"$call()\". Expected: ${names.len()} parameters, received: ${args.len()}")
+    }
+    let one: Option<str> = .None
+    let many: Option<str> = .None
+    let marked = false
+    for n in 0..names.len() {
+        let name = names[n]
+        if name == "number" { continue }
+        let found = f.arg(args, n.to_i64() + 1, name)
+        if !is_literal(f, i, call, name, found, domains, mut r) { continue }
+        let Some(a) = found else { continue }
+        let text = f.args_text(a, true)
+        if name == "domain" { check_domain(f, a, call, text, domains, mut r) }
+        if !is_text_parameter(name) { continue }
+        check_marks(f, a, name, text, mut r)
+        let bare = text_of(trim_both(bytes_of(unquoted(text))))
+        let left = if bare.contains("%") { without_matches(rx(MARK, false), bare) } else { bare.clone() }
+        if left == "" { r.error(f, f.first_of(a), "NoEmptyStrings", "The $$$name text string should have translatable content. Found: $text") }
+        else if is_wrapped(bare) { r.warn(f, f.first_of(a), "NoHtmlWrappedStrings", "Translatable string should not be wrapped in HTML. Found: $text") }
+        if text.contains("%") && finds(rx(MARK, false), text) { marked = true }
+        if name == "single" || name == "singular" { one = .Some(text) } else if name == "plural" { many = .Some(text) }
+    }
+    if one is .Some(a) { if many is .Some(b) { compare_numbers(f, i, args, a, b, mut r) } }
+    if marked { translators_comment(f, i, call, mut r) }
+    ON
+}
+
+priv fn is_literal(f: File, i: i64, call: str, name: str, found: Option<Arg>, domains: Vec<str>, mut r: Report) -> bool {
+    let text = ""
+    if found is .Some(a) { text = f.args_text(a, true) }
+    if text == "" {
+        if name == "domain" {
+            if domains.len() == 0 { return false }
+            if domains.contains("default") {
+                if domains.len() > 1 { r.warn(f, i, "MissingArgDomainDefault", "Missing $$domain parameter in function call to $call(). If this text string is supposed to use a WP Core translation, use the \"default\" text domain.") }
+                return false
+            }
+        }
+        r.error(f, i, "MissingArg${capital(name)}", "Missing $$$name parameter in function call to $call().")
+        return false
+    }
+    let Some(a) = found else { return false }
+    let first = f.first_of(a)
+    if f.next_not(both(S_EMPTY_TOKENS, S_STRING_TOKENS), first, a.end + 1) >= 0 {
+        r.error(f, first, "NonSingularStringLiteral${capital(name)}", "The $$$name parameter must be a single text string literal. Found: $text")
+        return false
+    }
+    if f.k(first) == T_DOUBLE_QUOTED_STRING {
+        let embeds = split_embeds(text).0
+        for e in embeds { r.error(f, first, "InterpolatedVariable${capital(name)}", "The $$$name parameter must not contain interpolated variables or expressions. Found: ${e.text}") }
+        if embeds.len() > 0 { return false }
+    }
+    true
+}
+
+priv fn check_domain(f: File, a: Arg, call: str, text: str, domains: Vec<str>, mut r: Report) {
+    let bare = unquoted(text)
+    let first = f.first_of(a)
+    if domains.len() == 0 {
+        if bare == "" { r.error(f, first, "EmptyTextDomain", "The passed $$domain should never be an empty string. Either pass a text domain or remove the parameter.") }
+        return
+    }
+    if !domains.contains(bare) {
+        r.error(f, first, "TextDomainMismatch", "Mismatched text domain. Expected '${std.text.join(domains, "' or '")}' but got $text.")
+        return
+    }
+    if domains.len() > 1 || bare != "default" { return }
+    let from = a.start - 1
+    let to = first
+    if a.name >= 0 {
+        from = f.code_before(a.name - 1)
+        if f.k(from) == T_OPEN_PARENTHESIS {
+            from += 1
+            to = a.end
+            if f.k(a.end + 1) == T_COMMA { to += 1 }
+        }
+    }
+    let message = "No need to supply the text domain in function call to $call() when the only accepted text domain is \"default\"."
+    if f.next_in(S_COMMENT_TOKENS, from, to + 1) < 0 { r.warn_fix(f, first, "SuperfluousDefaultTextDomain", message) } else { r.warn(f, first, "SuperfluousDefaultTextDomain", message) }
+}
+
+/// Placeholders of `sprintf` that a translator could not put in another order.
+priv fn check_marks(f: File, a: Arg, name: str, text: str, mut r: Report) {
+    if !text.contains("%") { return }
+    let loose = matches_of(rx(LOOSE_MARK, false), text)
+    let all = matches_of(rx(MARK, false), text)
+    if loose.len() > 0 && loose.len() != all.len() && all.len() > 1 {
+        r.error(f, f.first_of(a), "MixedOrderedPlaceholders${capital(name)}", "Multiple placeholders in translatable strings should be ordered. Mix of ordered and non-ordered placeholders found. Found: \"${listed(all)}\" in $text.")
+        return
+    }
+    if loose.len() < 2 { return }
+    let sign = if text.starts_with("\"") { "\\$$" } else { "$$" }
+    let better: Vec<str> = []
+    for n in 0..loose.len() { let m = loose[n].groups[0].clone(); better.push("%${n + 1}$sign${text_of(bytes_of(m)[1..m.len()])}") }
+    r.fix(f, f.first_of(a), "UnorderedPlaceholders${capital(name)}", "Multiple placeholders in translatable strings should be ordered. Expected \"${std.text.join(better, ", ")}\", but got \"${listed(loose)}\" in $text.")
+}
+
+priv fn compare_numbers(f: File, i: i64, args: Vec<Arg>, single: str, plural: str, mut r: Report) {
+    let a: Vec<str> = []
+    let b: Vec<str> = []
+    if single.contains("%") { for m in matches_of(rx(MARK, false), single) { a.push(m.groups[0].clone()) } }
+    if plural.contains("%") { for m in matches_of(rx(MARK, false), plural) { b.push(m.groups[0].clone()) } }
+    if a.len() < b.len() {
+        let at = if f.arg(args, 1, "single|singular") is .Some(x) { f.first_of(x) } else { i }
+        r.error(f, at, "MissingSingularPlaceholder", "Missing singular placeholder, needed for some languages. See https://codex.wordpress.org/I18n_for_WordPress_Developers#Plurals")
+        return
+    }
+    a.sort()
+    b.sort()
+    if a != b { r.warn(f, i, "MismatchedPlaceholders", "Mismatched placeholders is probably an error") }
+}
+
+priv fn is_translators_note(text: str) -> bool {
+    let low = low_of(text)
+    for start in ["", "// ", "/* ", "/** "] { if low.starts_with("${start}translators:") { return true } }
+    false
+}
+
+priv fn translators_comment(f: File, i: i64, call: str, mut r: Report) {
+    let note = f.prev_in(S_COMMENT_TOKENS, i - 1, 0)
+    if note >= 0 {
+        let next = f.next_not(S_SPACE, note + 1, i)
+        if f.line(note) + 1 == f.line(i) || next < 0 || f.line(next) == f.line(i) {
+            if f.k(note) == T_COMMENT {
+                let text = text_of(trim_both(f.text(note)))
+                if text.ends_with("*/") && !text.starts_with("/*") {
+                    let x = note - 1
+                    while x >= 0 && f.k(x) == T_COMMENT { text = "${text_of(trim_both(f.text(x)))}$text"; x -= 1 }
+                }
+                if is_translators_note(text) { return }
+            } else if f.k(note) == T_DOC_COMMENT_CLOSE_TAG {
+                let first = f.next_kind(T_DOC_COMMENT_STRING, f.comment_start(note) + 1, note)
+                if is_translators_note(f.string(std.num.max(first, 0))) {
+                    r.warn(f, i, "TranslatorsCommentWrongStyle", "A \"translators:\" comment must be a \"/* */\" style comment. Docblock comments will not be picked up by the tools to generate a \".pot\" file.")
+                    return
+                }
+            }
+        }
+    }
+    r.warn(f, i, "MissingTranslatorsComment", "A function call to $call() with texts containing placeholders was found, but was not accompanied by a \"translators:\" comment on the line above to clarify the meaning of the placeholders.")
+}
+
+// Texts inside an HTML element
+
+/// A reader of one element, written the way an XML writer would write it again.
+priv struct Markup { b: Vec<u8>, at: u64 = 0, marked: bool = false, linked: bool = false }
+
+priv fn Markup.next(m: Markup) -> u8 { if m.at < m.b.len() { m.b[m.at] } else { 0 } }
+priv fn Markup.eat(mut m: Markup, s: str) -> bool {
+    let t = bytes_of(s)
+    if m.at + t.len > m.b.len() { return false }
+    for n in 0..t.len { if m.b[m.at + n] != t[n] { return false } }
+    m.at += t.len
+    true
+}
+
+priv fn Markup.name(mut m: Markup) -> str {
+    let from = m.at
+    while true {
+        let c = m.next()
+        let start = std.text.is_ascii_alpha(c) || c == '_' || c == ':' || c >= 0x80
+        if !start && !(m.at > from && ((c >= '0' && c <= '9') || c == '-' || c == '.')) { break }
+        m.at += 1
+    }
+    text_of(m.b.view_of()[from..m.at])
+}
+
+priv fn Markup.entity(mut m: Markup, quotes: bool) -> bool { m.eat("&amp;") || m.eat("&lt;") || m.eat("&gt;") || (quotes && m.eat("&quot;")) }
+
+/// Goes past the end of a part that ends with `s`.
+priv fn Markup.past(mut m: Markup, s: str) -> bool {
+    while m.at < m.b.len() { if m.eat(s) { return true }; m.at += 1 }
+    false
+}
+
+priv fn Markup.element(mut m: Markup, outer: bool, depth: i64) -> bool {
+    if depth > 200 || !m.eat("<") { return false }
+    let name = m.name()
+    if name == "" { return false }
+    let seen: Vec<str> = []
+    let more = true
+    while m.eat(" ") {
+        let attribute = m.name()
+        if attribute == "" || seen.contains(attribute) || !m.eat("=\"") { return false }
+        seen.push(attribute.clone())
+        let from = m.at
+        while m.next() != '"' {
+            let c = m.next()
+            if c < ' ' || c >= 0x80 || c == '<' || c == '>' { return false }
+            if c == '&' { if !m.entity(true) { return false } } else { m.at += 1 }
+        }
+        let value = text_of(m.b.view_of()[from..m.at])
+        m.at += 1
+        if outer {
+            if value == "" || value == "0" { more = false }
+            else {
+                if more && value.contains("%") && finds(rx(MARK, false), value) { m.marked = true }
+                if name == "a" && attribute == "href" { m.linked = true }
+            }
+        }
+    }
+    if m.eat("/>") { return true }
+    if !m.eat(">") { return false }
+    let from = m.at
+    while !m.eat("</") {
+        let c = m.next()
+        if c == '<' {
+            let fine = if m.eat("<!--") { m.past("-->") } else if m.eat("<![CDATA[") { m.past("]]>") } else if m.eat("<?") { m.past("?>") } else { m.element(false, depth + 1) }
+            if !fine { return false }
+        } else if c == '&' { if !m.entity(false) { return false } }
+        else if c == '>' || (c < ' ' && c != '\n' && c != '\t') { return false }
+        else { m.at += 1 }
+    }
+    m.at > from + 2 && m.name() == name && m.eat(">")
+}
+
+/// Whether the whole text is one HTML element, other than a link.
+priv fn is_wrapped(s: str) -> bool {
+    if !s.starts_with("<") || !s.ends_with(">") { return false }
+    let m = Markup { b: bytes_of(s).to_vec() }
+    m.element(true, 0) && m.at == m.b.len() && !m.marked && !m.linked
+}
+
+// I18nTextDomainFixer
+
+const HEADERS: str = r"^(?:\s*(?:(?:\*|//)\s*)?)?(Plugin Name|Plugin URI|Description|Version|Requires at least|Requires PHP|Author|Author URI|License|License URI|Text Domain|Domain Path|Network|Update URI)\s*:\s*([^\r\n]+)"
+
+pub fn text_domain_fixer(f: File, i: i64, p: Props, mut r: Report) -> i64 {
+    let new = p.wp_new_domain.clone()
+    if new == "" { return ON }
+    if r.new_domain != new {
+        r.new_domain = new.clone()
+        r.domain_fine = false
+        r.header_seen = false
+        if new == "default" {
+            r.warn(f, 0, "ReservedNewDomain", "The \"default\" text domain is reserved for WordPress core use and should not be used by plugins or themes")
+            return f.n
+        }
+        for c in bytes_of(new) {
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+                r.warn(f, 0, "InvalidNewDomain", "The text domain should be a simple lowercase text string with words separated by dashes. \"$new\" appears invalid")
+                return f.n
+            }
+        }
+        r.domain_fine = true
+    } else if !r.domain_fine { return f.n }
+    if f.k(i) == T_DOC_COMMENT_OPEN_TAG || f.k(i) == T_COMMENT { return plugin_header(f, i, new, p, mut r) }
+    if r.lists_at(f, i) & W_DOMAIN_CALL == 0 || f.global_call(i) < 0 { return ON }
+    let call = lower_text(f.text(i))
+    let place: i64 = 1
+    for (name, at, _) in DOMAIN_CALLS { if name == call { place = at; break } }
+    let args = f.args_of(i, 0)
+    if args.len() == 0 {
+        if f.k(f.code_from(f.code_from(i + 1) + 1)) == T_ELLIPSIS { return ON }
+        if place != 1 { r.warn(f, i, "MissingArgs", "Missing $$domain arg and preceding argument(s)") } else { r.fix(f, i, "MissingArgDomain", "Missing $$domain arg") }
+        return ON
+    }
+    let Some(a) = f.arg(args, place, "domain") else {
+        if place == 1 { return ON }
+        let named = false
+        for x in args { if x.name >= 0 { named = true } }
+        if named { r.error(f, i, "MissingArgDomain", "Missing $$domain arg") }
+        else if args.len().to_i64() >= place - 1 { r.fix(f, i, "MissingArgDomain", "Missing $$domain arg") }
+        else { r.warn(f, i, "MissingArgs", "Missing $$domain arg and preceding argument(s)") }
+        return ON
+    }
+    let at: i64 = -1
+    for x in a.start..a.end + 1 {
+        if f.blank(x) { continue }
+        if f.k(x) != T_CONSTANT_ENCAPSED_STRING || at >= 0 { return ON }
+        at = x
+    }
+    let old = unquoted(f.string(at))
+    if p.wp_old_domains.contains(old) { r.fix(f, at, "TextDomainMismatch", "Mismatched text domain. Expected '$new' but found '$old'") }
+    ON
+}
+
+/// Looks for the header of a plugin in the comment at `i`.
+priv fn plugin_header(f: File, i: i64, new: str, p: Props, mut r: Report) -> i64 {
+    if r.header_seen || f.path == "STDIN" { return ON }
+    let headers = rx(HEADERS, false)
+    let named = false
+    let count: i64 = 0
+    let last: i64 = -1
+    let domain: i64 = -1
+    let found = ""
+    let x = i
+    let end = i
+    let block = f.k(i) == T_COMMENT
+    if block {
+        let starred = f.string(i).starts_with("/*")
+        while end < f.n && f.k(end) == T_COMMENT {
+            end += 1
+            if starred && f.string(end - 1).ends_with("*/") { break }
+        }
+    } else {
+        end = f.comment_end(i)
+        if end < 0 { return ON }
+    }
+    while x < end {
+        let look = if block { true } else { f.k(x) == T_DOC_COMMENT_STRING }
+        if look && !(domain >= 0 && named && count >= 3) {
+            for m in matches_of(headers, f.string(x)) {
+                count += 1
+                if m.groups[1] == "Plugin Name" { named = true }
+                if m.groups[1] == "Text Domain" { domain = x; found = text_of(trim_both(bytes_of(m.groups[2]))) }
+                last = x
+            }
+        }
+        x += 1
+    }
+    if named && count >= 3 {
+        r.header_seen = true
+        if domain >= 0 {
+            if found != new && p.wp_old_domains.contains(found) { r.fix(f, domain, "TextDomainHeaderMismatch", "Mismatched text domain in plugin header. Expected '$new' but found '$found'") }
+        } else { r.fix(f, last, "MissingTextDomainHeader", "Missing \"Text Domain\" in plugin header") }
+    }
+    end
+}
