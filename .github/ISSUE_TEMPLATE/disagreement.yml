@@ -1,0 +1,23 @@
+name: phpwhiff and phpcs disagree
+description: The two give different messages for the same PHP. This is the most useful report there is.
+labels: [disagreement]
+body:
+  - type: textarea
+    id: php
+    attributes: { label: The PHP, description: As short as you can make it, render: php }
+    validations: { required: true }
+  - type: input
+    id: command
+    attributes: { label: The options you used, placeholder: --standard=WordPress }
+    validations: { required: true }
+  - type: textarea
+    id: phpcs
+    attributes: { label: What phpcs says, render: text }
+    validations: { required: true }
+  - type: textarea
+    id: phpwhiff
+    attributes: { label: What phpwhiff says, render: text }
+    validations: { required: true }
+  - type: input
+    id: versions
+    attributes: { label: Versions, placeholder: "phpwhiff 0.2.0, phpcs 3.13.6, WordPressCS 3.4.1" }

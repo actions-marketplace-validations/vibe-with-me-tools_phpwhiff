@@ -1,0 +1,53 @@
+# Use it in your project
+
+phpwhiff reads the `phpcs.xml`, `phpcs.xml.dist`, `.phpcs.xml` or `.phpcs.xml.dist` that you already have. Exit codes
+are those of `phpcs` 3: 0 for clean, 1 for problems, 2 when `phpcbf` can fix some of them, and 3 when the run could
+not start.
+
+## Only the files you changed
+
+```
+git diff --name-only --diff-filter=d | grep '\.php$' > changed.txt && phpwhiff --file-list=changed.txt
+```
+
+## Before each commit
+
+Save this as `.git/hooks/pre-commit` and make it executable with `chmod +x .git/hooks/pre-commit`:
+
+```sh
+#!/bin/sh
+files=$(mktemp)
+trap 'rm -f "$files"' EXIT
+git diff --cached --name-only --diff-filter=d -- '*.php' > "$files"
+[ ! -s "$files" ] || phpwhiff --file-list="$files"
+```
+
+It checks the files as they are on disk. `git commit --no-verify` skips it.
+
+## With pre-commit
+
+For [pre-commit](https://pre-commit.com), with `phpwhiff` on your PATH:
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: phpwhiff
+        name: phpwhiff
+        entry: phpwhiff
+        language: system
+        types: [php]
+        require_serial: true
+```
+
+## Beside phpcs
+
+Keep `phpcs` and `phpcbf` in `composer.json`. A good first step is to let phpwhiff answer in the editor and before
+commits, and to keep `phpcs` as the last word on the build server until you trust the two to agree. To compare them
+on your own code:
+
+```
+python3 tools/compare.py --phpcs vendor/squizlabs/php_codesniffer --whiff ./phpwhiff --standard PSR12 path/to/code
+```
+
+Give `--standard` the path of your `phpcs.xml` to compare with your own settings.

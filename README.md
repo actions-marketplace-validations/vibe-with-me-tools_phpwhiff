@@ -1,110 +1,82 @@
-# phpwhiff
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
+    <img src="assets/banner-light.svg" alt="phpwhiff, the bloody fast PHP sniffer: a red-eared bloodhound running with its nose to the code" width="100%">
+  </picture>
+</p>
 
-phpwhiff checks PHP code against a coding standard. It is
-[PHP_CodeSniffer](https://github.com/PHPCSStandards/PHP_CodeSniffer) (`phpcs`) written again in
-[Blood](https://github.com/anomalyco/blood): the same rules, options, settings files and reports, in one
-small program. The PSR-1, PSR-2, PSR-12 and WordPress standards are built in.
+<p align="center">
+  <a href="#try-it">Try it</a> ·
+  <a href="#is-it-really-the-same">Is it really the same?</a> ·
+  <a href="#what-it-cant-do-yet">What it can't do yet</a> ·
+  <a href="docs/in-your-project.md">In your project</a> ·
+  <a href="docs/benchmarks.md">All the timings</a>
+</p>
 
-It gives the same answers. With the WordPress standard, 188 WooCommerce files take 0.10 seconds, where `phpcs`
-takes 9.9, or 2.7 on four cores.
+**phpwhiff sniffs out PHP code style problems before `phpcs` has got its shoes on.** It is
+[PHP_CodeSniffer](https://github.com/PHPCSStandards/PHP_CodeSniffer) written again in
+[Blood](https://github.com/anomalyco/blood): one small program that reads your `phpcs.xml`, knows PSR-12 and the
+WordPress standards by heart, and gives the same messages.
 
-![phpcs and phpwhiff on the same folder](demo.gif)
+![A race at true speed. 188 WooCommerce files with the WordPress standard: phpcs takes 9.85 seconds on one core and 2.70 on four, phpwhiff 0.10. All three find 643 errors and 394 warnings.](assets/demo.gif)
 
+## Try it
+
+phpwhiff runs on Linux. It should build on a Mac with Apple silicon, but [nobody has tried that yet](#on-a-mac). You need
+the Blood compiler and Clang 16 or newer. Building takes seconds:
+
+```sh
+curl -fsSL https://blood-lang.org/install.sh | sh
+export PATH="$HOME/.blood/bin:$PATH"
+
+git clone https://github.com/vibe-with-me-tools/phpwhiff && cd phpwhiff
+blood build . -o phpwhiff
+./phpwhiff --standard=WordPress path/to/your/plugin
 ```
-$ phpwhiff --standard=PSR12 --basepath=. src/Cart.php
 
-FILE: src/Cart.php
-----------------------------------------------------------------------
-FOUND 3 ERRORS AFFECTING 2 LINES
-----------------------------------------------------------------------
-  7 | ERROR | [ ] Visibility must be declared on method "add"
- 12 | ERROR | [x] Expected at least 1 space before "="; 0 found
- 12 | ERROR | [x] Expected at least 1 space after "="; 0 found
-----------------------------------------------------------------------
-PHPCBF CAN FIX THE 2 MARKED SNIFF VIOLATIONS AUTOMATICALLY
-----------------------------------------------------------------------
+Then use it as you use `phpcs`:
+
+```sh
+phpwhiff                                 # the rules and folders of your phpcs.xml
+phpwhiff --standard=PSR12 src tests      # a standard and folders
+phpwhiff --standard=WordPress my-plugin  # nothing else to install
+phpwhiff -n --report=summary src         # errors only, one line for each file
+phpwhiff --report=checkstyle src         # for a build server; also junit, json, csv, emacs
 ```
 
-## How much faster
+`phpwhiff --help` has all the options. [In your project](docs/in-your-project.md) has a commit hook and more.
 
-Seconds on four cores, PHP_CodeSniffer 3.13.6 on PHP 8.3.6 with WordPressCS 3.4.1, the middle one of several
-runs, or a single run where `phpcs` needs over a minute. Both programs print the same totals.
+## How bloody fast?
 
-With the WordPress standard, PHP's own syntax check included:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/speed-dark.svg">
+  <img src="assets/speed-light.svg" alt="Seconds to check a project. WooCommerce src, 1,732 files, WordPress standard: phpcs 70.1, phpcs on four cores 20.1, phpwhiff 0.36. Laravel src, 1,767 files, PSR-12: phpcs 11.0, on four cores 2.92, phpwhiff 0.06." width="100%">
+</picture>
 
-| What was checked | phpcs | phpcs `--parallel=4` | phpcs, unchanged files from its cache | phpwhiff |
-|---|---|---|---|---|
-| one WooCommerce file, `class-wc-order.php` | 0.33 | 0.34 | 0.07 | **0.024** |
-| WooCommerce `includes/admin`, 172 files | 8.78 | 2.46 | 0.11 | **0.090** |
-| the same and `includes/abstracts`, 188 files | 9.85 | 2.70 | 0.12 | **0.097** |
-| WooCommerce `src`, 1,732 files | 70.1 | 20.1 | 0.50 | **0.36** |
-
-With PSR-12, measured with phpwhiff 0.1.0:
-
-| What was checked | phpcs | phpcs `--parallel=4` | phpcs, unchanged files from its cache | phpwhiff |
-|---|---|---|---|---|
-| one WooCommerce file, `class-wc-order.php` | 0.19 | 0.20 | 0.06 | **0.005** |
-| WooCommerce `includes/admin`, 172 files | 2.89 | 0.90 | 0.46 | **0.031** |
-| WooCommerce `src`, 1,732 files | 20.5 | 6.35 | 3.68 | **0.19** |
-| Laravel `src`, 1,767 files | 11.0 | 2.92 | 0.18 | **0.062** |
-
-phpwhiff uses less memory too. For WooCommerce `src` with the WordPress standard it is 32 MB instead of 227.
-
-PHP_CodeSniffer uses one core unless you pass `--parallel`. phpwhiff uses all of them. It keeps no cache,
-because a full run was quicker than PHP_CodeSniffer's cache in every case above.
-
-These are times on one Linux machine. Run `tools/bench.py` to measure your own project.
+`phpcs` uses one core unless you pass `--parallel`, so the fair race is the middle bar: phpwhiff is 47 to 55 times
+faster there. These are times on one Linux machine with four cores. [All the timings](docs/benchmarks.md) include
+smaller jobs, where the gap is smaller too, and `phpcs` with its cache, which is close. `tools/bench.py` times your own
+project.
 
 ## Is it really the same?
 
-`tools/compare.py` runs both programs on the same files and compares every message: its line, column, rule,
-type, severity, text, and whether it can be fixed.
+A fast tool that smells different things is no use. So a script ran both programs on the same real files and compared
+every message: its line, column, rule, type, severity and text, and whether `phpcbf` can fix it.
 
-| Standard | Real files | Messages | Same result |
+| Standard | Real files | Messages | Files with the same result |
 |---|---|---|---|
 | WordPress | 31,034 | 6.55 million | 31,019 |
 | PSR-12 | 32,252 | 4.07 million | 32,247 |
-| PSR-2 | 32,252 | 3.96 million | 32,250 |
-| PSR-1 | 32,252 | 92 thousand | 32,251 |
 
-The files are those of WooCommerce, Gutenberg, WordPress, Laravel with its packages, a shop, and
-PHP_CodeSniffer with its own test files. For the PSR rows the test files count too.
+On the other 15 files in the WordPress row, PHP_CodeSniffer itself stops with a PHP error. The five in the PSR-12 row
+are explained in [the full comparison](docs/comparison.md), along with broken code, reports, options and the few
+differences you may notice. To see for yourself:
 
-On the other 15 files of the WordPress row PHP_CodeSniffer stops with a PHP error of its own. phpwhiff checks
-them. In 54 files, two messages about the same place come in another order. The test files of WordPressCS and
-PHPCSExtra also give the same messages, 73,540 in 879 files, except for 8 on which the original stops.
+```sh
+python3 tools/compare.py --phpcs vendor/squizlabs/php_codesniffer --whiff ./phpwhiff path/to/code
+```
 
-In the PSR rows, five files differ:
-
-- One has a class name that isn't UTF-8. PHP_CodeSniffer writes broken JSON for it. phpwhiff puts a
-  replacement character in the name.
-- Four are test files on which PHP_CodeSniffer stops with a PHP error of its own. phpwhiff checks them.
-
-Then there are these checks:
-
-- **Broken code:** 9,000 files were damaged at random. phpwhiff got through all of them. PHP_CodeSniffer
-  stopped with an error of its own on 707 of them under PSR-12. On the rest the messages are the same, but for
-  a name that isn't UTF-8 in three files.
-- **Broken code, WordPress standard:** 3,000 of those files were compared. 2,720 give the same messages. On 267 the
-  original stopped. Four differ by one message, and nine couldn't be compared, because the original wrote broken
-  JSON for them.
-- **Settings files:** 900 files checked with the `phpcs.xml.dist` of WordPress itself give the same messages.
-  So do 900 files with a plugin's settings: prefixes, text domain, lowest WordPress version, own escaping functions.
-- **Reports:** `tools/reports.sh` compares all eight reports byte for byte, in 42 forms.
-- **Options:** `tools/options.sh` calls both in 115 ways in a made-up project, and compares output and exit
-  codes. 112 are the same. The other three are `--version`, `-i`, and an encoding other than UTF-8.
-
-What you may notice:
-
-- **Order of files:** phpwhiff lists files by name. PHP_CodeSniffer takes them as the disk returns them.
-- **Errors of the run itself:** these go to standard error, not into the report.
-- **Paths outside `--basepath`:** they stay whole. PHP_CodeSniffer takes off the first slash.
-- **Text domain in a plugin header:** `WordPress.Utils.I18nTextDomainFixer` looks at every plugin header.
-  PHP_CodeSniffer looks for the first one in a run only.
-- **Settings in comments:** a `phpcs:set` comment counts for its own file. In PHP_CodeSniffer it also
-  changes the files that are checked after it.
-
-## What is not there yet
+## What it can't do yet
 
 - **Other standards:** PSR-1, PSR-2, PSR-12, WordPress, WordPress-Core, WordPress-Extra and WordPress-Docs are
   complete. The Squiz, PEAR and Zend standards, PHPCompatibility, WooCommerce's own standard and VIP need rules
@@ -120,67 +92,37 @@ What you may notice:
 - **Less used options:** `--filter`, `--bootstrap`, `-a`, and the diff, blame, info and code reports.
 - **Encodings:** UTF-8 only.
 
-## Build it
+## On a Mac
 
-You need the Blood compiler, version 0.0.26. The only dependency is `regex`, from Blood's own makers.
+phpwhiff has been built and tested on Linux only. The code compiles for Apple silicon, but it has not run on a Mac yet.
+You need macOS 15 or newer and Apple's command line tools (`xcode-select --install`). Follow [Try it](#try-it), and run
+`blood test` before you build: all 24 tests should pass. If they do, or don't, please open an issue and say so.
 
-```
-cd phpwhiff
-blood build . -o phpwhiff
-./phpwhiff --standard=PSR12 path/to/code
-```
+## Questions people ask
 
-### On a Mac with Apple silicon
+**Why Blood?** It compiles to a small native program, runs work on all cores with one call, and comes with a regular
+expression library that understands PHP's patterns. It is also early pre-alpha, by its own words. phpwhiff pins the
+compiler version it was tested with, and never changes your code.
 
-phpwhiff has been built and tested on Linux only. The code compiles for Apple silicon, but it has not run on
-a Mac yet.
+**Why not just use Mago?** [Mago](https://github.com/carthage-software/mago) is a fine and much bigger toolchain, with
+its own rules and its own settings file. phpwhiff is for projects that already have a `phpcs.xml` and want the same
+answers, sooner.
 
-You need macOS 15 or newer.
+**Was it written by AI?** Yes. An AI coding agent, Claude, wrote the code at the request of the owner of this repository. That
+is why the comparison above exists: you don't have to trust the author, only the check, and you can run it yourself.
 
-1. Install Apple's command line tools if you don't have them: `xcode-select --install`.
-2. Install the compiler as [its README](https://github.com/anomalyco/blood) says, and check that
-   `blood --version` works.
-3. In this folder, run `blood test`. All 24 tests should pass.
-4. Run `blood build . -o phpwhiff`.
-5. Go to a PHP project and run the new program. It finds `phpcs.xml` as `phpcs` does.
+**Is there a `phpcbf`?** Not yet. Keep the original for fixing.
 
-If you already use `phpcs`, compare the two on your own code first:
+## Contributing
 
-```
-python3 tools/compare.py --phpcs vendor/squizlabs/php_codesniffer --whiff ./phpwhiff path/to/code
-```
-
-## Use it
-
-```
-phpwhiff                                 # the rules and folders of phpcs.xml
-phpwhiff --standard=PSR12 src tests      # a standard and folders
-phpwhiff --standard=WordPress my-plugin  # nothing else to install
-phpwhiff -n --report=summary src         # errors only, one line for each file
-phpwhiff --report=checkstyle src         # for a build server; also junit, json, csv, emacs
-git diff --name-only | grep '\.php$' > changed.txt && phpwhiff --file-list=changed.txt
-```
-
-Exit codes are those of `phpcs` 3: 0 for clean, 1 for problems, 2 when `phpcbf` can fix some of them, and 3 when
-the run could not start. `phpwhiff --help` has all the options.
-
-## How it is made
-
-| Files | What they do |
-|---|---|
-| `lexer.blood` | splits PHP into tokens as PHP itself does |
-| `tokenize.blood`, `maps.blood`, `settle.blood` | the pairs, blocks and conditions that rules ask about |
-| `psr1`, `psr2`, `psr12`, `generic`, `squiz`, `indent`, `comments`, `align` | the rules of PHP_CodeSniffer |
-| `extra.blood`, `utils.blood`, `arraykey.blood` | the rules and helpers of PHPCSExtra and PHPCSUtils |
-| the `wp_` files | the rules of WordPressCS |
-| `lint.blood` | asks PHP for syntax errors |
-| `ruleset.blood`, `options.blood` | `phpcs.xml` files and the command line |
-| `check.blood`, `files.blood`, `reports.blood`, `main.blood` | the run and its reports |
-| `rules.blood`, `standards.blood`, `templates.blood`, `tokens.blood`, `wpdata.blood`, `golden_tests.blood` | written by the scripts in `tools` |
+The most useful thing you can send is a PHP file where phpwhiff and `phpcs` disagree. [How it is
+made](docs/how-it-is-made.md) shows where things are.
 
 ## Credit and licence
 
-The rules, their names and messages, and the reports are the work of others:
+All the nose, none of the credit: the rules, their names and messages, and the reports are the work of others. If
+phpwhiff is useful to you, so is their work, and PHP_CodeSniffer takes
+[donations](https://opencollective.com/php_codesniffer).
 
 - [PHP_CodeSniffer](https://github.com/PHPCSStandards/PHP_CodeSniffer), by Greg Sherwood, Squiz, Juliette Reinders
   Folmer and many contributors. BSD 3-Clause.

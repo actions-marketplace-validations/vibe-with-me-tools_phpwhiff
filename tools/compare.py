@@ -27,7 +27,17 @@ a.add_argument('--partial', action='store_true', help='let phpwhiff leave out th
 a.add_argument('--only', help='look only at messages whose code starts with one of these, between commas')
 a.add_argument('paths', nargs='*')
 o = a.parse_args()
-files = [x for x in open(o.list).read().split('\n') if x] if o.list else o.paths
+files = []
+# Both programs name a file by its whole path, so that is how it has to be asked for.
+for x in ([x for x in open(o.list).read().split('\n') if x] if o.list else o.paths):
+    x = os.path.realpath(x)
+    if os.path.isdir(x):
+        for folder, _, names in sorted(os.walk(x)):
+            files += [os.path.join(folder, n) for n in sorted(names) if n.endswith(('.php', '.inc'))]
+    else:
+        files.append(x)
+if not files:
+    raise SystemExit('Name at least one PHP file or folder.')
 wanted = tuple(o.only.split(',')) if o.only else ()
 ours = [o.whiff] + (['--partial', '-q'] if o.partial else [])
 cli = ['php', '-d', 'memory_limit=-1', os.path.join(o.phpcs, 'bin', 'phpcs')]
