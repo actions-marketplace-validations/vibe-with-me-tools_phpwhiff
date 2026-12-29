@@ -28,6 +28,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          awk -v v="## ${GITHUB_REF_NAME#v}" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          grep -q '[a-z]' notes.md
           cd dist
           sha256sum *.tar.gz > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --draft --title "phpwhiff ${GITHUB_REF_NAME#v}" --generate-notes *.tar.gz SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --draft --title "phpwhiff ${GITHUB_REF_NAME#v}" --notes-file ../notes.md *.tar.gz SHA256SUMS

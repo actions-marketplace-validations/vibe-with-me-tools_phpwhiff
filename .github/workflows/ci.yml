@@ -30,12 +30,9 @@ jobs:
           - { name: linux-x64, os: ubuntu-24.04 }
           - { name: linux-arm64, os: ubuntu-24.04-arm }
           - { name: macos-arm64, os: macos-15 }
-          # Tested only. The program for macOS is built on the oldest version that Blood supports.
-          - { name: macos-26-arm64, os: macos-26, test_only: true }
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    continue-on-error: ${{ matrix.test_only == true }}
     steps:
       - uses: actions/checkout@v7
       - name: Install the Blood compiler
@@ -56,11 +53,31 @@ jobs:
         run: |
           dist/${{ matrix.name }}/phpwhiff/phpwhiff --version
           dist/${{ matrix.name }}/phpwhiff/phpwhiff --standard=WordPress --report=summary tests || [ $? -lt 3 ]
+      - name: Install it with install.sh and the action
+        run: |
+          (cd dist && shasum -a 256 *.tar.gz > SHA256SUMS)
+          echo "PHPWHIFF_URL=file://$PWD/dist" >> "$GITHUB_ENV"
+          mkdir action-test
+          printf '<?php\n\necho 1;\n' > action-test/good.php
+          printf '<?php\n\nif(true) { echo 1; }\n' > action-test/bad.php
+      - uses: ./
+        with: { args: "--standard=PSR12 action-test/good.php" }
+      - uses: ./
+        id: bad
+        continue-on-error: true
+        with: { args: "--standard=PSR12 action-test/bad.php" }
+      - name: The action has to fail when there are problems
+        run: test "${{ steps.bad.outcome }}" = failure
+      - name: Get PHP
+        # The Macs of GitHub have none. A release doesn't wait for this: it was compared before.
+        if: matrix.name == 'macos-arm64' && !startsWith(github.ref, 'refs/tags/')
+        run: |
+          brew install --quiet php@8.3 composer
+          echo "$(brew --prefix php@8.3)/bin" >> "$GITHUB_PATH"
       - name: Compare with PHP_CodeSniffer
-        if: matrix.name == 'linux-x64'
+        if: matrix.name == 'linux-x64' || (matrix.name == 'macos-arm64' && !startsWith(github.ref, 'refs/tags/'))
         run: tools/ci-compare.sh dist/linux-x64/phpwhiff/phpwhiff "$RUNNER_TEMP/originals"
-      - if: ${{ !matrix.test_only }}
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
           name: phpwhiff-${{ matrix.name }}
           path: dist/*.tar.gz
