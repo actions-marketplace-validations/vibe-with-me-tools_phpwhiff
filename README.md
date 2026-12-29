@@ -22,8 +22,8 @@ WordPress standards by heart, and gives the same messages.
 
 ## Try it
 
-phpwhiff runs on Linux. It should build on a Mac with Apple silicon, but [nobody has tried that yet](#on-a-mac). You need
-the Blood compiler and Clang 16 or newer. Building takes seconds:
+phpwhiff runs on Linux, and on a [Mac with Apple silicon](#on-a-mac). You need the Blood compiler and Clang 16 or newer.
+Building takes seconds:
 
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh
@@ -96,9 +96,10 @@ python3 tools/compare.py --phpcs vendor/squizlabs/php_codesniffer --whiff ./phpw
 
 ## On a Mac
 
-phpwhiff has been built and tested on Linux only. The code compiles for Apple silicon, but it has not run on a Mac yet.
-You need macOS 15 or newer and Apple's command line tools (`xcode-select --install`). Follow [Try it](#try-it), and run
-`blood test` before you build: all 24 tests should pass. If they do, or don't, please open an issue and say so.
+You need Apple silicon, macOS 15 or newer and Apple's command line tools (`xcode-select --install`). Every change to
+phpwhiff is built and tested on a Mac at GitHub, [where you can see the result](../../actions/workflows/ci.yml). The
+big comparison and all the timings here were made on Linux, so how fast it is on your Mac is still an open question:
+`tools/bench.py` answers it.
 
 ## Questions people ask
 
