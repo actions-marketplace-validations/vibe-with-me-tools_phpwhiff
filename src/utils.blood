@@ -672,6 +672,17 @@ pub fn File.wrong_gap(f: File, i: i64, other: i64, want: i64) -> Option<Gap> {
     })
 }
 
+/// Makes the gap between two tokens, in either order, `want` wide.
+pub fn File.fix_gap(f: File, i: i64, other: i64, want: i64, g: Gap, mut r: Report) {
+    if !r.fixing || !g.fixable { return }
+    let a = std.num.min(i, other)
+    let b = std.num.max(i, other)
+    r.begin()
+    r.clear(a + 1, b)
+    if want == NEWLINE { r.after(a, f.eol.text()) } else if want > 0 { r.put(a, "${f.string(a)}${blanks(want)}") }
+    r.end()
+}
+
 /// A setting that is a number of spaces, `newline`, or `false` for none.
 pub fn gap_setting(s: str) -> Option<i64> {
     if s == "false" { return .None }

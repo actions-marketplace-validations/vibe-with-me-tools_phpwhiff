@@ -36,6 +36,9 @@ pub struct Options {
     pub pass_warnings: bool = false
     /// Run the rules there are when a standard names some that are missing.
     pub partial: bool = false
+    /// Fix what can be fixed, as `phpcbf` does, and what to add to the name of a fixed file.
+    pub fix: bool = false
+    pub suffix: str = ""
     pub help: bool = false
     pub version: bool = false
     /// Folders with more standards.
@@ -87,7 +90,7 @@ pub fn Options.config(mut o: Options, name: str, value: str, dir: str) {
     }
 }
 
-const FLAGS: [str; 9] = ["help", "version", "colors", "no-colors", "cache", "no-cache", "ignore-annotations", "partial", ""]
+const FLAGS: [str; 10] = ["fix", "help", "version", "colors", "no-colors", "cache", "no-cache", "ignore-annotations", "partial", ""]
 
 priv fn is_flag(name: str) -> bool {
     for f in FLAGS { if f == name { return true } }
@@ -179,6 +182,8 @@ priv fn Options.long(mut o: Options, name: str, value: str, from_ruleset: bool, 
         "no-colors" => if o.free("colors") { o.colors = false },
         "ignore-annotations" => { o.annotations = false },
         "partial" => { o.partial = true },
+        "fix" => if !from_ruleset { o.fix = true },
+        "suffix" => if o.free("suffix") { o.suffix = value.clone() },
         // A run is quick without a cache.
         "cache" | "no-cache" => {},
         "encoding" => if value.lower() != "utf-8" { fail Trouble { text: "phpwhiff reads UTF-8 only, not $value." } },

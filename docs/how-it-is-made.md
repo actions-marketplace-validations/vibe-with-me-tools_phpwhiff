@@ -9,6 +9,7 @@ Everything in the first column is in the folder `src`.
 | `psr1`, `psr2`, `psr12`, `generic`, `squiz`, `indent`, `comments`, `align` | the rules of PHP_CodeSniffer |
 | `extra.blood`, `utils.blood`, `arraykey.blood` | the rules and helpers of PHPCSExtra and PHPCSUtils |
 | the `wp_` files | the rules of WordPressCS |
+| `fixer.blood` | applies the changes that rules ask for, and reads the file again until none is left |
 | `lint.blood` | asks PHP for syntax errors |
 | `ruleset.blood`, `options.blood` | `phpcs.xml` files and the command line |
 | `check.blood`, `files.blood`, `reports.blood`, `main.blood` | the run and its reports |
@@ -16,4 +17,9 @@ Everything in the first column is in the folder `src`.
 
 `tools/listen.json` and the generated files come from an installed PHP_CodeSniffer and WordPressCS. After a change to
 a rule, run `blood test`, and then `tools/ci-compare.sh ./phpwhiff /some/folder`, which installs the originals and
-compares half a million messages in under a minute.
+compares half a million messages in under a minute, and then what both make of the same files when they fix them.
+
+A rule says what is wrong and, right after that, what it would change: `r.fix(...)`, then `r.put(token, text)`,
+`r.before`, `r.after` or `r.clear`. Changes between `r.begin()` and `r.end()` are made together or not at all. Nothing
+of this happens in a plain check. As in `phpcbf`, a token is changed once in a pass, and the file is read again until
+no rule wants a change.

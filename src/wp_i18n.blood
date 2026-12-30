@@ -123,7 +123,18 @@ priv fn check_domain(f: File, a: Arg, call: str, text: str, domains: Vec<str>, m
         }
     }
     let message = "No need to supply the text domain in function call to $call() when the only accepted text domain is \"default\"."
-    if f.next_in(S_COMMENT_TOKENS, from, to + 1) < 0 { r.warn_fix(f, first, "SuperfluousDefaultTextDomain", message) } else { r.warn(f, first, "SuperfluousDefaultTextDomain", message) }
+    if f.next_in(S_COMMENT_TOKENS, from, to + 1) < 0 {
+        r.warn_fix(f, first, "SuperfluousDefaultTextDomain", message)
+        r.begin()
+        r.clear(from, to + 1)
+        r.end()
+    } else { r.warn(f, first, "SuperfluousDefaultTextDomain", message) }
+}
+
+priv fn replace_first(s: str, old: str, new: str) -> str {
+    let b = bytes_of(s)
+    let at = find_in(b, old) ?? return s.clone()
+    "${text_of(b[0..at])}$new${text_of(b[(at + old.len())..b.len])}"
 }
 
 /// Placeholders of `sprintf` that a translator could not put in another order.
@@ -140,6 +151,15 @@ priv fn check_marks(f: File, a: Arg, name: str, text: str, mut r: Report) {
     let better: Vec<str> = []
     for n in 0..loose.len() { let m = loose[n].groups[0].clone(); better.push("%${n + 1}$sign${text_of(bytes_of(m)[1..m.len()])}") }
     r.fix(f, f.first_of(a), "UnorderedPlaceholders${capital(name)}", "Multiple placeholders in translatable strings should be ordered. Expected \"${std.text.join(better, ", ")}\", but got \"${listed(loose)}\" in $text.")
+    if r.fixing {
+        let now = text.clone()
+        for n in 0..loose.len() { now = replace_first(now, loose[n].groups[0], better[n]) }
+        r.begin()
+        r.put(f.first_of(a), now)
+        let x = f.first_of(a) + 1
+        while x <= a.end && f.is_in(x, S_STRING_TOKENS) { r.put(x, ""); x += 1 }
+        r.end()
+    }
 }
 
 priv fn compare_numbers(f: File, i: i64, args: Vec<Arg>, single: str, plural: str, mut r: Report) {
@@ -272,6 +292,35 @@ priv fn is_wrapped(s: str) -> bool {
 
 const HEADERS: str = r"^(?:\s*(?:(?:\*|//)\s*)?)?(Plugin Name|Plugin URI|Description|Version|Requires at least|Requires PHP|Author|Author URI|License|License URI|Text Domain|Domain Path|Network|Update URI)\s*:\s*([^\r\n]+)"
 
+/// Puts the text domain between the empty parentheses that open at `open`.
+priv fn File.only_domain(f: File, open: i64, new: str, mut r: Report) {
+    if !r.fixing { return }
+    let close = f.paren_closer(open)
+    let space = f.k(close - 1) == T_WHITESPACE
+    if f.line(open) == f.line(close) {
+        if space { r.put(close - 1, " '$new' ") } else { r.before(close, " '$new' ") }
+        return
+    }
+    if space && f.line(close - 1) == f.line(close) {
+        let had = text_of(f.source(close - 1))
+        let step = if had != f.string(close - 1) { "\t" } else { blanks(if f.tab_width > 0 { f.tab_width } else { 4 }) }
+        r.before(close - 2, "${f.eol.text()}$had$step'$new'")
+    } else { r.before(close - 1, "${f.eol.text()}\t'$new'") }
+}
+
+/// Adds the text domain after argument `a`, on a line of its own if that has one.
+priv fn File.last_domain(f: File, a: Arg, new: str, mut r: Report) {
+    if !r.fixing { return }
+    let text = ", '$new'"
+    if f.k(a.start) == T_WHITESPACE && f.is(a.start, f.eol.text()) {
+        text = ","
+        let x = a.start
+        while x <= a.end && f.k(x) == T_WHITESPACE { text.push(text_of(f.source(x))); x += 1 }
+        text.push("'$new'")
+    }
+    if f.k(a.end) == T_WHITESPACE { r.before(a.end, text) } else { r.after(a.end, text) }
+}
+
 pub fn text_domain_fixer(f: File, i: i64, p: Props, mut r: Report) -> i64 {
     let new = p.wp_new_domain.clone()
     if new == "" { return ON }
@@ -299,7 +348,10 @@ pub fn text_domain_fixer(f: File, i: i64, p: Props, mut r: Report) -> i64 {
     let args = f.args_of(i, 0)
     if args.len() == 0 {
         if f.k(f.code_from(f.code_from(i + 1) + 1)) == T_ELLIPSIS { return ON }
-        if place != 1 { r.warn(f, i, "MissingArgs", "Missing $$domain arg and preceding argument(s)") } else { r.fix(f, i, "MissingArgDomain", "Missing $$domain arg") }
+        if place != 1 { r.warn(f, i, "MissingArgs", "Missing $$domain arg and preceding argument(s)") } else {
+            r.fix(f, i, "MissingArgDomain", "Missing $$domain arg")
+            f.only_domain(f.code_from(i + 1), new, mut r)
+        }
         return ON
     }
     let Some(a) = f.arg(args, place, "domain") else {
@@ -307,8 +359,10 @@ pub fn text_domain_fixer(f: File, i: i64, p: Props, mut r: Report) -> i64 {
         let named = false
         for x in args { if x.name >= 0 { named = true } }
         if named { r.error(f, i, "MissingArgDomain", "Missing $$domain arg") }
-        else if args.len().to_i64() >= place - 1 { r.fix(f, i, "MissingArgDomain", "Missing $$domain arg") }
-        else { r.warn(f, i, "MissingArgs", "Missing $$domain arg and preceding argument(s)") }
+        else if args.len().to_i64() >= place - 1 {
+            r.fix(f, i, "MissingArgDomain", "Missing $$domain arg")
+            f.last_domain(args[(place - 2).to_u64()], new, mut r)
+        } else { r.warn(f, i, "MissingArgs", "Missing $$domain arg and preceding argument(s)") }
         return ON
     }
     let at: i64 = -1
@@ -318,7 +372,10 @@ pub fn text_domain_fixer(f: File, i: i64, p: Props, mut r: Report) -> i64 {
         at = x
     }
     let old = unquoted(f.string(at))
-    if p.wp_old_domains.contains(old) { r.fix(f, at, "TextDomainMismatch", "Mismatched text domain. Expected '$new' but found '$old'") }
+    if p.wp_old_domains.contains(old) {
+        r.fix(f, at, "TextDomainMismatch", "Mismatched text domain. Expected '$new' but found '$old'")
+        r.put(at, f.string(at).replace(old, new))
+    }
     ON
 }
 
@@ -331,6 +388,7 @@ priv fn plugin_header(f: File, i: i64, new: str, p: Props, mut r: Report) -> i64
     let last: i64 = -1
     let domain: i64 = -1
     let found = ""
+    let header = ("", "")
     let x = i
     let end = i
     let block = f.k(i) == T_COMMENT
@@ -352,6 +410,7 @@ priv fn plugin_header(f: File, i: i64, new: str, p: Props, mut r: Report) -> i64
                 if m.groups[1] == "Plugin Name" { named = true }
                 if m.groups[1] == "Text Domain" { domain = x; found = text_of(trim_both(bytes_of(m.groups[2]))) }
                 last = x
+                header = (m.groups[1].clone(), m.groups[2].clone())
             }
         }
         x += 1
@@ -359,8 +418,23 @@ priv fn plugin_header(f: File, i: i64, new: str, p: Props, mut r: Report) -> i64
     if named && count >= 3 {
         r.header_seen = true
         if domain >= 0 {
-            if found != new && p.wp_old_domains.contains(found) { r.fix(f, domain, "TextDomainHeaderMismatch", "Mismatched text domain in plugin header. Expected '$new' but found '$found'") }
-        } else { r.fix(f, last, "MissingTextDomainHeader", "Missing \"Text Domain\" in plugin header") }
+            if found != new && p.wp_old_domains.contains(found) { r.fix(f, domain, "TextDomainHeaderMismatch", "Mismatched text domain in plugin header. Expected '$new' but found '$found'")
+                r.put(domain, text_of(f.source(domain)).replace(found, new))
+            }
+        } else {
+            r.fix(f, last, "MissingTextDomainHeader", "Missing \"Text Domain\" in plugin header")
+            if r.fixing {
+                let line = text_of(f.source(last)).replace(header.0, "Text Domain").replace(header.1, new)
+                if !block {
+                    let start = last
+                    while f.line(start - 1) == f.line(last) { start -= 1 }
+                    let lead = ""
+                    for y in start..last { lead.push(text_of(f.source(y))) }
+                    line = "${f.eol.text()}$lead$line"
+                }
+                r.after(last, line)
+            }
+        }
     }
     end
 }

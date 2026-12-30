@@ -35,6 +35,43 @@ pub fn make_report(kind: str, results: [Result], o: Options, time: str) -> Optio
     .Some(out)
 }
 
+/// What `phpcbf` says at the end of a run.
+pub fn fix_report(results: [Result], o: Options, time: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let t = add_up(results)
+    let files: i64 = 0
+    let failed: i64 = 0
+    let total: i64 = 0
+    let longest: i64 = 0
+    for r in results {
+        if r.was_fixable == 0 { continue }
+        files += 1
+        if !r.stuck { total += r.was_fixable - r.fixable }
+        longest = std.num.max(longest, len_of(r.path))
+        if r.stuck || r.fixable > 0 { failed += 1 }
+    }
+    if files == 0 {
+        out.push_str(if t.errors + t.warnings == 0 { "\nNo violations were found\n" } else { "\nNo fixable errors were found\n" })
+        out.push_str("\n$time")
+        return out
+    }
+    let width = std.num.max(std.num.min(o.width, longest + 21), 70)
+    let rule = times("-", width)
+    out.push_str("\n${BOLD}PHPCBF RESULT SUMMARY$RESET\n$rule\n${BOLD}FILE${times(" ", width - 20)}FIXED  REMAINING$RESET\n$rule\n")
+    for r in results {
+        if r.was_fixable == 0 { continue }
+        let pad = width - 18 - len_of(r.path)
+        let name = if pad >= 0 { r.path.clone() } else { let b = bytes_of(r.path); "...${text_of(b[(3 - pad).to_u64()..b.len])}" }
+        out.push_str("$name${times(" ", pad)}  ")
+        if r.stuck || r.fixable > 0 { out.push_str("${RED}FAILED TO FIX$RESET\n"); continue }
+        out.push_str("${r.was_fixable}${times(" ", 7 - len_of("${r.was_fixable}"))}${r.errors + r.warnings}\n")
+    }
+    out.push_str("$rule\n${BOLD}A TOTAL OF $total ERROR${plural(total)} WERE FIXED IN $files FILE${plural(files)}$RESET")
+    if failed > 0 { out.push_str("\n$rule\n${BOLD}PHPCBF FAILED TO FIX $failed FILE${plural(failed)}$RESET") }
+    out.push_str("\n$rule\n\n$time\n")
+    out
+}
+
 /// `b` without its color codes.
 pub fn plain_text(b: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(b.len)

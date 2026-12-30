@@ -463,7 +463,7 @@ pub fn run_rule(rule: u8, f: File, i: i64, p: Props, mut r: Report) -> i64 {
         70 => restricted_function(f, i, p, mut r),
         71 => nonce(f, i, p, mut r),
         72 => array_key_spacing(f, i, mut r),
-        73 => array_indentation(f, i, mut r),
+        73 => array_indentation(f, i, p, mut r),
         74 => array_declaration(f, i, p, mut r),
         75 => array_arrows(f, i, p, mut r),
         76 => text_domain_fixer(f, i, p, mut r),

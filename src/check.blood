@@ -23,6 +23,13 @@ pub struct Result {
     pub sets: bool = false
     pub classes: Vec<ClassName> = []
     pub messages: Vec<Message> = []
+    /// With `--fix`: how many problems could be fixed at first, and how many changes were made.
+    pub was_fixable: i64 = 0
+    pub fixed: i64 = 0
+    /// Whether the rules kept undoing each other's work, so that the file was left as it was.
+    pub stuck: bool = false
+    /// Why the file was left as it was.
+    pub why: str = ""
 }
 
 const NO_CODE: str = "No PHP code was found in this file and short open tags are not allowed by this install of PHP. This file may be using short open tags but PHP does not allow them."
@@ -76,8 +83,14 @@ pub fn check_source(path: str, move src: Vec<u8>, r: Rules, o: Options) -> Resul
     out
 }
 
+/// Codes that decide, when they count, how a rule goes on.
+priv const WATCHED: [(str, str); 4] = [
+    ("PSR2.Methods.FunctionCallSignature", "OpeningIndent"), ("PEAR.Functions.FunctionCallSignature", "OpeningIndent"),
+    ("Squiz.Classes.SelfMemberReference", "NotUsed"), ("WordPress.Arrays.ArrayIndentation", "MultiLineArrayItemNotAligned"),
+]
+
 /// Runs the rules on every token; false when a comment asks to skip the file.
-priv fn Rules.run(r: Rules, f: File, mut report: Report, o: Options) -> bool {
+pub fn Rules.run(r: Rules, f: File, mut report: Report, o: Options) -> bool {
     let until: [i64; 256] = [0; 256]
     let props = r.props.clone()
     for (name, value) in o.wordpress { props.set("Config.WordPress", name, value, []) }
@@ -86,6 +99,12 @@ priv fn Rules.run(r: Rules, f: File, mut report: Report, o: Options) -> bool {
     let names: Vec<str> = ["WordPress.Security.EscapeOutput.UnsafePrintingFunction", "WordPress.Security.EscapeOutput", "WordPress.Security", "WordPress"]
     for c in names { let s = r.severity_of(c); if s != UNCHANGED { report.unsafe_shows = s >= o.error_severity; break } }
     if !r.covers(names, f.path) { report.unsafe_shows = false }
+    if report.fixing {
+        for (rule, code) in WATCHED {
+            let x = Finding { line: 0, column: 0, sniff: rule_number(rule) ?? 0, level: .Error, fixable: true, full: false, severity: 5, code: code.clone(), text: "" }
+            if r.verdict(f, x, o) is .None { report.silent.push("$rule.$code") }
+        }
+    }
     for i in 0..f.n {
         let k = f.kinds[i.to_u64()]
         if o.annotations && has(S_NOTES, k) {
@@ -138,33 +157,41 @@ priv fn old_setting(b: [u8], mut p: Props) {
 
 priv fn rank(l: Level) -> i32 { if l == Level.Warning { 0 } else { 1 } }
 
-/// What a ruleset, a comment or an option leaves of a finding.
-priv fn Rules.judge(r: Rules, f: File, report: Report, o: Options, mut out: Result) {
+/// The codes a finding goes by, from its own to that of the whole standard.
+pub fn codes_of(x: Finding) -> Vec<str> {
+    if x.full { return [x.code.clone()] }
+    let rule = RULE_NAMES[x.sniff.to_u64()]
+    ["$rule.${x.code}", rule.clone(), rule[0..(last_of(rule, ".") ?? 0)].clone(), rule[0..(find_in(rule, ".") ?? 0)].clone()]
+}
+
+/// What a finding counts as, and how severe it is; `.None` when a ruleset, a comment or an option silences it.
+pub fn Rules.verdict(r: Rules, f: File, x: Finding, o: Options) -> Option<(Level, i64)> {
+    // `--sniffs` leaves out the messages that no rule makes.
+    if x.full && o.only.len() > 0 { return .None }
+    let codes = codes_of(x)
+    if f.is_ignored(x.line, codes) { return .None }
+    let level = x.level
+    for c in codes { if r.at(c) is .Some(n) { if r.changes[n].level is .Some(l) { if l != level { level = l; break } } } }
+    let limit = if level == Level.Error { o.error_severity } else { o.warning_severity }
+    if limit == 0 { return .None }
+    let severity = x.severity
+    for c in codes { let s = r.severity_of(c); if s != UNCHANGED { severity = s; break } }
+    if limit > severity || !r.covers(codes, f.path) { return .None }
+    .Some((level, severity))
+}
+
+/// Reports the findings that count.
+pub fn Rules.judge(r: Rules, f: File, report: Report, o: Options, mut out: Result) {
     for i in 0..report.findings.len() {
         let x = report.findings[i]
-        let rule = RULE_NAMES[x.sniff.to_u64()]
-        let source = if x.full { x.code.clone() } else { "$rule.${x.code}" }
-        let codes: Vec<str> = [source.clone()]
-        if !x.full {
-            codes.push(rule.clone())
-            codes.push(rule[0..(last_of(rule, ".") ?? 0)].clone())
-            codes.push(rule[0..(find_in(rule, ".") ?? 0)].clone())
+        if r.verdict(f, x, o) is .Some((level, severity)) {
+            let source = codes_of(x)[0].clone()
+            let text = x.text.clone()
+            if r.at(source) is .Some(n) { if r.changes[n].message != "" { text = reword(r.changes[n].message, x.text, x.sniff) } }
+            if level == Level.Error { out.errors += 1 } else { out.warnings += 1 }
+            if x.fixable { out.fixable += 1 }
+            out.messages.push(Message { line: x.line, column: x.column, level, fixable: x.fixable, severity, source, text })
         }
-        // `--sniffs` leaves out the messages that no rule makes.
-        if x.full && o.only.len() > 0 { continue }
-        if f.is_ignored(x.line, codes) { continue }
-        let level = x.level
-        for c in codes { if r.at(c) is .Some(n) { if r.changes[n].level is .Some(l) { if l != level { level = l; break } } } }
-        let limit = if level == Level.Error { o.error_severity } else { o.warning_severity }
-        if limit == 0 { continue }
-        let severity = x.severity
-        for c in codes { let s = r.severity_of(c); if s != UNCHANGED { severity = s; break } }
-        if limit > severity || !r.covers(codes, f.path) { continue }
-        let text = x.text.clone()
-        if r.at(source) is .Some(n) { if r.changes[n].message != "" { text = reword(r.changes[n].message, x.text, x.sniff) } }
-        if level == Level.Error { out.errors += 1 } else { out.warnings += 1 }
-        if x.fixable { out.fixable += 1 }
-        out.messages.push(Message { line: x.line, column: x.column, level, fixable: x.fixable, severity, source, text })
     }
     out.messages.sort_by { a, b =>
         let first = a.line.cmp(b.line)

@@ -1,0 +1,400 @@
+/// Fixes a file the way `phpcbf` does: every rule changes tokens, the file is read again, and so on until no rule
+/// wants a change.
+///
+/// Rules write down what they would change while they look for problems. Which of it happens is settled afterwards,
+/// in the same order, because only then is it known which findings count.
+namespace whiff
+
+@derive(Copy, Eq)
+pub enum Act {
+    /// Changes from here to `End` happen together or not at all.
+    Begin
+    End
+    /// Forget the changes since `Begin`.
+    Drop
+    Put
+    Before
+    After
+    /// Take as many characters off the end as `text` has.
+    Cut
+    /// The changes from here to `Join` happen only if the one before was made.
+    If
+    Join
+    /// This finding is better not fixed.
+    Hold
+}
+
+/// Something a rule would change in token `token` for the finding at place `finding`.
+pub struct Edit { pub finding: i64, pub act: Act, pub token: i64, pub text: Vec<u8> }
+
+/// The fix of the finding that was added last.
+priv fn Report.edit(mut r: Report, act: Act, token: i64, text: [u8]) {
+    if r.fixing { r.edits.push(Edit { finding: r.findings.len().to_i64() - 1, act, token, text: text.to_vec() }) }
+}
+
+/// Starts changes that belong together.
+pub fn Report.begin(mut r: Report) { r.edit(.Begin, -1, "") }
+pub fn Report.end(mut r: Report) { r.edit(.End, -1, "") }
+pub fn Report.drop(mut r: Report) { r.edit(.Drop, -1, "") }
+
+/// Puts `text` in the place of token `i`.
+pub fn Report.put(mut r: Report, i: i64, text: [u8]) { r.edit(.Put, i, text) }
+
+/// Adds `text` in front of token `i`, or behind it.
+pub fn Report.before(mut r: Report, i: i64, text: [u8]) { r.edit(.Before, i, text) }
+pub fn Report.after(mut r: Report, i: i64, text: [u8]) { r.edit(.After, i, text) }
+
+/// Empties the tokens from `from` up to `to`, without `to`.
+pub fn Report.clear(mut r: Report, from: i64, to: i64) { if r.fixing { for i in from..to { r.put(i, "") } } }
+
+/// Takes the last `n` characters off token `i`.
+pub fn Report.cut(mut r: Report, i: i64, n: i64) { r.edit(.Cut, i, blanks(n)) }
+
+/// Starts or ends changes that belong together but to several findings: each counts if its finding does.
+pub fn Report.group(mut r: Report) { if r.fixing { r.edits.push(Edit { finding: -1, act: .Begin, token: -1, text: [] }) } }
+pub fn Report.ungroup(mut r: Report) { if r.fixing { r.edits.push(Edit { finding: -1, act: .End, token: -1, text: [] }) } }
+
+/// Changes that happen only if the one before them was made, up to `join`.
+pub fn Report.if_done(mut r: Report) { r.edit(.If, -1, "") }
+pub fn Report.join(mut r: Report) { r.edit(.Join, -1, "") }
+
+/// Leaves the finding that was added last alone, because what `phpcbf` does here breaks the code.
+pub fn Report.hold(mut r: Report) { r.edit(.Hold, -1, "") }
+
+/// Whether the finding that was added last counts. It has to be one of `WATCHED`.
+pub fn Report.counts(r: Report, f: File) -> bool {
+    if !r.fixing { return false }
+    let x = r.findings[r.findings.len() - 1]
+    let codes = codes_of(x)
+    !f.is_ignored(x.line, codes) && !r.silent.contains(codes[0])
+}
+
+/// Moves the lines of a block from token `start` to `end` to the right by `change`, or to the left.
+pub fn File.move_block(f: File, start: i64, end: i64, change: i64, mut r: Report) {
+    if !r.fixing { return }
+    for i in start..=end {
+        if f.column(i) != 1 || f.line(i + 1) != f.line(i) { continue }
+        if f.k(i) == T_WHITESPACE || f.k(i) == T_DOC_COMMENT_WHITESPACE {
+            r.put(i, "${blanks(f.length(i) + change)}${text_of(trim_start(f.text(i)))}")
+        } else { r.put(i, "${blanks(change)}${f.string(i)}") }
+    }
+}
+
+/// `n` spaces; none when `n` is below zero.
+pub fn blanks(n: i64) -> str {
+    let out = ""
+    for _i in 0..n { out.push_byte(' ') }
+    out
+}
+
+/// What a token was changed to, from what, and in which pass.
+priv struct Past { now: Vec<u8>, before: Vec<u8>, pass: i64 }
+
+/// What `phpcbf` remembers of a file from one pass to the next.
+priv struct Fixer {
+    past: Map<i64, Past>
+    pass: i64 = 0
+    fixes: i64 = 0
+    conflict: bool = false
+    /// Whether the last change was made, and whether changes are passed over until `Join`.
+    done: bool = false
+    skip: bool = false
+}
+
+/// The tokens of one pass: a changed text is in `texts`, at the place that `at` has for its token.
+priv struct Draft {
+    at: Vec<i32>
+    was: Vec<i32>
+    texts: Vec<Vec<u8>> = []
+    /// The changes since `Begin`, in order.
+    open: bool = false
+    set: Vec<Edit> = []
+}
+
+priv const SOURCE: i32 = -1
+priv const UNTOUCHED: i32 = -2
+
+priv fn Draft.of(d: Draft, f: File, i: i64) -> [u8] {
+    let t = d.at[i.to_u64()]
+    if t == SOURCE { f.source(i) } else { d.texts[t.to_u64()] }
+}
+
+/// The text of token `i` as the rules see it now.
+priv fn Draft.current(d: Draft, f: File, i: i64) -> [u8] {
+    if d.open { for e in d.set { if e.token == i { return e.text } } }
+    d.of(f, i)
+}
+
+/// Changes token `i`, if nothing speaks against it; says whether it did.
+priv fn Fixer.replace(mut x: Fixer, mut d: Draft, f: File, i: i64, move text: Vec<u8>) -> bool {
+    if x.conflict || !f.has_token(i) { return false }
+    if d.open {
+        for n in 0..d.set.len() { if d.set[n].token == i { d.set[n].text = text; return true } }
+        d.set.push(Edit { finding: -1, act: .Put, token: i, text })
+        return true
+    }
+    let at = i.to_u64()
+    if d.was[at] != UNTOUCHED { return false }
+    let known = false
+    let back = false
+    if x.past.get_view(i) is .Some(p) { known = true; back = p.before == text && p.pass == x.pass - 1 }
+    // Two rules undo each other's work: leave the rest for the next pass.
+    if back { x.conflict = true; return false }
+    let before = d.of(f, i).to_vec()
+    if known {
+        let p = x.past.get_cloned(i) ?? Past { now: [], before: [], pass: 0 }
+        before = p.now
+    }
+    x.past.insert(i, Past { now: text.clone(), before, pass: x.pass })
+    d.was[at] = d.at[at]
+    d.at[at] = d.texts.len().to_i32()
+    d.texts.push(text)
+    x.fixes += 1
+    true
+}
+
+priv fn Fixer.commit(mut x: Fixer, mut d: Draft, f: File) {
+    if x.conflict { return }
+    d.open = false
+    let set = std.mem.take(mut d.set)
+    let done: Vec<i64> = []
+    for e in set {
+        if x.replace(mut d, f, e.token, e.text.clone()) { done.push(e.token); continue }
+        for i in done {
+            let at = i.to_u64()
+            d.at[at] = d.was[at]
+            d.was[at] = UNTOUCHED
+            x.fixes -= 1
+        }
+        return
+    }
+}
+
+priv fn Fixer.apply(mut x: Fixer, mut d: Draft, f: File, e: Edit) {
+    if x.skip && e.act != .Join { return }
+    match e.act {
+        .If => { x.skip = !x.done },
+        .Join => { x.skip = false },
+        .Hold => {},
+        .Begin => if !x.conflict { d.open = true; d.set = [] },
+        .End => x.commit(mut d, f),
+        .Drop => { d.open = false; d.set = []; x.conflict = false },
+        .Put => { x.done = x.replace(mut d, f, e.token, e.text.clone()) },
+        .Cut => {
+            if !f.has_token(e.token) { return }
+            let b = d.current(f, e.token).to_vec()
+            b.truncate(b.len() - std.num.min(e.text.len(), b.len()))
+            x.done = x.replace(mut d, f, e.token, b)
+        },
+        .Before | .After => {
+            if !f.has_token(e.token) { return }
+            let out = std.bytes.Bytes.new()
+            if e.act is .Before { out.push_bytes(e.text) }
+            out.push_bytes(d.current(f, e.token))
+            if e.act is .After { out.push_bytes(e.text) }
+            x.done = x.replace(mut d, f, e.token, std.bytes.Bytes.into_vec(move out))
+        },
+    }
+}
+
+/// How much further in each line of a heredoc starts than its end mark; none when PHP would not take it.
+priv fn margins(body: [u8], end: [u8]) -> Option<Vec<u64>> {
+    let mark: u64 = 0
+    while mark < end.len && (end[mark] == ' ' || end[mark] == '\t') { mark += 1 }
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < body.len {
+        let from = i
+        while i < body.len && (body[i] == ' ' || body[i] == '\t') { i += 1 }
+        let blank = i == body.len || body[i] == '\n' || body[i] == '\r'
+        if !blank {
+            if i - from < mark || body[from..(from + mark)] != end[0..mark] { return .None }
+            out.push(i - from - mark)
+        }
+        while i < body.len && body[i] != '\n' { i += 1 }
+        i += 1
+    }
+    .Some(out)
+}
+
+/// Takes back changes that move the end mark of a heredoc, but not its text: that would change the text, or the file
+/// would no longer be valid PHP. `phpcbf` makes them. Returns how many findings can't be fixed for this reason.
+priv fn Fixer.spare_heredocs(mut x: Fixer, mut d: Draft, f: File) -> i64 {
+    let out: i64 = 0
+    let start: i64 = -1
+    for i in 0..f.n {
+        if f.k(i) == T_START_HEREDOC || f.k(i) == T_START_NOWDOC { start = i }
+        if (f.k(i) != T_END_HEREDOC && f.k(i) != T_END_NOWDOC) || start < 0 { continue }
+        let changed = false
+        // A rule may also take the whole of it away.
+        if find_in(text_of(d.of(f, start)), "<<<") is .None { continue }
+        for n in (start + 1)..=i { if d.at[n.to_u64()] != SOURCE { changed = true } }
+        if !changed { continue }
+        let old = std.bytes.Bytes.new()
+        let new = std.bytes.Bytes.new()
+        for n in (start + 1)..i { old.push_bytes(f.source(n)); new.push_bytes(d.of(f, n)) }
+        if margins(old.view_of(), f.source(i)) is .Some(was) {
+            if margins(new.view_of(), d.of(f, i)) == .Some(was) { continue }
+            for n in start..=i {
+                if d.at[n.to_u64()] == SOURCE { continue }
+                d.at[n.to_u64()] = SOURCE
+                let _gone = x.past.remove(n)
+                x.fixes -= 1
+            }
+            out += 1
+        }
+    }
+    out
+}
+
+/// What became of a file.
+pub struct Fixed {
+    /// What is left to find. `Result.fixed` has the number of changes.
+    pub result: Result
+    pub text: Vec<u8>
+}
+
+/// How often a file is read again at most.
+const PASSES: i64 = 50
+
+/// Whether Git has left both sides of a merge in the text. PHP reads the marks as code, and rules that space
+/// operators would break them up, so such a file has to wait until the merge is settled.
+priv fn has_conflict(b: [u8]) -> bool {
+    let opened = false
+    let start = true
+    for i in 0..b.len {
+        if start && i + 7 < b.len && b[i + 7] == ' ' && (b[i] == '<' || b[i] == '>') {
+            let same = true
+            for k in 1..7 { if b[i + k] != b[i] { same = false } }
+            if same { if b[i] == '<' { opened = true } else if opened { return true } }
+        }
+        start = b[i] == '\n'
+    }
+    false
+}
+
+/// Fixes the source of one file. When that can't be done, `Result.stuck` is on and the text is of no use.
+pub fn fix_source(path: str, move src: Vec<u8>, r: Rules, o: Options) -> Fixed {
+    let first = check_source(path, src.clone(), r, o)
+    let fixable = first.fixable
+    let out = Fixed { result: first, text: src }
+    if out.result.ignored || fixable == 0 { return out }
+    out.result.was_fixable = fixable
+    if has_conflict(out.text.view_of()) {
+        out.result.stuck = true
+        out.result.why = "it has the marks of an unfinished Git merge"
+        return out
+    }
+    let x = Fixer { past: Map.new<i64, Past>() }
+    let total: i64 = 0
+    while x.pass < PASSES {
+        x.conflict = false
+        x.fixes = 0
+        try {
+            let f = File.parse(path, out.text.clone(), o.tab_width, o.annotations)?
+            let result = Result { path: path.clone(), was_fixable: fixable }
+            let report = Report { fixing: true }
+            for y in o.faults { if y.path == path { report.fault = .Some(y.clone()) } }
+            if !r.run(f, mut report, o) { result.ignored = true }
+            let d = Draft { at: Vec.filled(f.n.to_u64(), SOURCE), was: Vec.filled(f.n.to_u64(), UNTOUCHED) }
+            let of: i64 = -1
+            let counts = false
+            let held: i64 = 0
+            for e in report.edits {
+                if e.finding < 0 { x.apply(mut d, f, e); continue }
+                if e.finding != of { of = e.finding; counts = r.verdict(f, report.findings[of.to_u64()], o) is .Some(_) }
+                if counts { if e.act == .Hold { held += 1 } else { x.apply(mut d, f, e) } }
+            }
+            held += x.spare_heredocs(mut d, f)
+            let text = std.bytes.Bytes.with_capacity(out.text.len() + 256)
+            for i in 0..f.n { text.push_bytes(d.of(f, i)) }
+            if !result.ignored { r.judge(f, report, o, mut result) }
+            result.fixable = std.num.max(result.fixable - held, 0)
+            result.classes = report.classes
+            result.sets = f.settings.len() > 0
+            total += x.fixes
+            result.fixed = total
+            out.result = result
+            out.text = std.bytes.Bytes.into_vec(move text)
+        } catch { TooDeep {} => { out.result.stuck = true; out.result.why = "its code is nested too deeply"; return out } }
+        x.pass += 1
+        if x.fixes == 0 && !x.conflict { return out }
+    }
+    out.result.stuck = true
+    out.result.why = "its rules undo each other's fixes"
+    out
+}
+
+/// The code `<?php $a;` after `edits`, and how many changes were made.
+priv fn after_edits(edits: Vec<Edit>) -> str {
+    let f = try { File.parse("/code.php", bytes_of("<?php $$a;").to_vec(), 0, true)? } catch { TooDeep {} => return "" }
+    let d = Draft { at: Vec.filled(f.n.to_u64(), SOURCE), was: Vec.filled(f.n.to_u64(), UNTOUCHED) }
+    let x = Fixer { past: Map.new<i64, Past>() }
+    for e in edits { x.apply(mut d, f, e) }
+    let out = std.bytes.Bytes.new()
+    for i in 0..f.n { out.push_bytes(d.of(f, i)) }
+    "${text_of(out.view_of())} ${x.fixes}"
+}
+
+priv fn an(act: Act, token: i64, text: str) -> Edit { Edit { finding: -1, act, token, text: bytes_of(text).to_vec() } }
+
+test "a token changes once in a pass" {
+    assert after_edits([an(.Put, 1, "$$b"), an(.Put, 1, "$$c")]) == "<?php $$b; 1"
+}
+
+test "changes that belong together are made together or not at all" {
+    assert after_edits([an(.Begin, -1, ""), an(.Put, 1, "$$b"), an(.After, 1, " "), an(.End, -1, "")]) == "<?php $$b ; 1"
+    assert after_edits([an(.Put, 2, " ;"), an(.Begin, -1, ""), an(.Put, 1, "$$b"), an(.Put, 2, ","), an(.End, -1, "")]) == "<?php $$a ; 1"
+    assert after_edits([an(.Begin, -1, ""), an(.Put, 1, "$$b"), an(.Drop, -1, "")]) == "<?php $$a; 0"
+}
+
+test "a change can wait for the one before" {
+    assert after_edits([an(.Put, 1, "$$b"), an(.If, -1, ""), an(.Before, 2, " "), an(.Join, -1, "")]) == "<?php $$b ; 2"
+    assert after_edits([an(.Put, 1, "$$b"), an(.Put, 1, "$$c"), an(.If, -1, ""), an(.Before, 2, " "), an(.Join, -1, "")]) == "<?php $$b; 1"
+}
+
+priv fn fixes_of(src: str) -> Fixed needs { std.sys.Fs } fails { Trouble } {
+    let o = Options { fix: true }
+    let rules = Rules.new()
+    let names = rules.standard("PSR12", mut o)?
+    rules.finish(names, o)?
+    fix_source("/code.php", bytes_of(src).to_vec(), rules, o)
+}
+
+test "a file in the middle of a merge is left alone" {
+    provide { std.sys.Fs.Empty } {
+        let new = fixes_of("<?php\n\n<<<<<<< HEAD\n$$a=1;\n=======\n$$a=2;\n>>>>>>> other\n")?
+        assert new.result.stuck
+        assert !fixes_of("<?php\n\n$$a=1<<2;\n")?.result.stuck
+    }
+}
+
+test "what a comment turns off is not fixed" {
+    provide { std.sys.Fs.Empty } {
+        let new = fixes_of("<?php\n\n$$a=1; // phpcs:ignore\n$$b=2;\n")?
+        assert text_of(new.text) == "<?php\n\n$$a=1; // phpcs:ignore\n$$b = 2;\n"
+        assert text_of(fixes_of("<?php\n// phpcs:ignoreFile\n$$b=2;\n")?.text) == "<?php\n// phpcs:ignoreFile\n$$b=2;\n"
+    }
+}
+
+test "code that phpcbf breaks stays whole" {
+    assert margins("    a\n\n      b\n", "    X") == .Some([0, 2])
+    assert margins("    a\n", "      X") is .None
+    assert margins("\ta\n", "    X") is .None
+    provide { std.sys.Fs.Empty } {
+        let o = Options { fix: true }
+        let rules = Rules.new()
+        let names = rules.standard("WordPress", mut o)?
+        rules.finish(names, o)?
+        assert text_of(fix_source("/code.php", bytes_of("<?php\n$$a = fn() => function () {\n};\n").to_vec(), rules, o).text).ends_with("};\n")
+        let relative = "<?php\n$$a = new namespace\\Name();\n"
+        assert text_of(fix_source("/code.php", bytes_of(relative).to_vec(), rules, o).text) == relative
+        // This text has tabs, which phpcbf makes spaces while it turns the heredoc into a nowdoc.
+        let tabs = "<?php\n$$a = <<<EOD\n\tx \\$$b\nEOD;\n"
+        assert text_of(fix_source("/code.php", bytes_of(tabs).to_vec(), rules, o).text) == tabs
+        assert text_of(fix_source("/code.php", bytes_of("<?php\n$$a = current_time( <<<EOD\nU\nEOD\n, true );\n").to_vec(), rules, o).text) == "<?php\n$$a = time(\n);\n"
+        let src = "<?php\nf(\n    1 => new A($$b.<<<X\n        a\n        X),\n    2 => new A($$b.<<<X\n            c\n            X),\n);\n"
+        let text = text_of(fix_source("/code.php", bytes_of(src).to_vec(), rules, o).text)
+        assert find_in(text, "        a\n        X") is .Some(_)
+    }
+}

@@ -30,9 +30,9 @@ jobs:
           mkdir try
           printf '<?php\n\necho 1;\n' > try/good.php
           printf '<?php\n\nif(true) { echo 1; }\n' > try/bad.php
-      - uses: vibe-with-me-tools/phpwhiff@v0.2.0
+      - uses: vibe-with-me-tools/phpwhiff@v0.3.0
         with: { args: "--standard=PSR12 try/good.php" }
-      - uses: vibe-with-me-tools/phpwhiff@v0.2.0
+      - uses: vibe-with-me-tools/phpwhiff@v0.3.0
         id: bad
         continue-on-error: true
         with: { args: "--standard=PSR12 try/bad.php" }

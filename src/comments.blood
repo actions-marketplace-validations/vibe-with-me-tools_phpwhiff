@@ -30,12 +30,39 @@ pub fn doc_comment(f: File, i: i64, mut r: Report) -> i64 {
         r.error(f, i, "Empty", "Doc comment is empty")
         return ON
     }
-    if f.line(short) == f.line(i) { r.fix(f, i, "ContentAfterOpen", "The open comment tag must be the only content on the line") }
+    if f.line(short) == f.line(i) {
+        r.fix(f, i, "ContentAfterOpen", "The open comment tag must be the only content on the line")
+        r.begin()
+        r.after(i, f.eol.text())
+        r.before(short, "* ")
+        r.end()
+    }
     let prev = f.prev_not(S_DOC_GAP, end - 1, i)
-    if f.line(prev) == f.line(end) { r.fix(f, end, "ContentBeforeClose", "The close comment tag must be the only content on the line") }
-    if f.line(prev) < f.line(end) - 1 { r.fix(f, end, "SpacingAfter", "Additional blank lines found at end of doc comment") }
+    if f.line(prev) == f.line(end) {
+        r.fix(f, end, "ContentBeforeClose", "The close comment tag must be the only content on the line")
+        r.before(end, f.eol.text())
+    }
+    if f.line(prev) < f.line(end) - 1 {
+        r.fix(f, end, "SpacingAfter", "Additional blank lines found at end of doc comment")
+        r.begin()
+        let x = prev + 1
+        while x < end && f.line(x + 1) != f.line(end) { r.put(x, ""); x += 1 }
+        r.end()
+    }
     if f.k(short) != T_DOC_COMMENT_STRING { r.error(f, i, "MissingShort", "Missing short description in doc comment") } else {
-        if f.line(short) != f.line(i) + 1 { r.fix(f, short, "SpacingBeforeShort", "Doc comment short description must be on the first line") }
+        if f.line(short) != f.line(i) + 1 {
+            r.fix(f, short, "SpacingBeforeShort", "Doc comment short description must be on the first line")
+            r.begin()
+            let x = i
+            while x < short {
+                if f.line(x) != f.line(i) {
+                    if f.line(x) == f.line(short) { break }
+                    r.put(x, "")
+                }
+                x += 1
+            }
+            r.end()
+        }
         let last = short
         for x in (short + 1)..end {
             if f.k(x) != T_DOC_COMMENT_STRING { continue }
@@ -45,7 +72,19 @@ pub fn doc_comment(f: File, i: i64, mut r: Report) -> i64 {
         if starts_small(f.text(short)) { r.error(f, short, "ShortNotCapital", "Doc comment short description must start with a capital letter") }
         let long = f.next_not(S_DOC_GAP, last + 1, end - 1)
         if long >= 0 && f.k(long) == T_DOC_COMMENT_STRING {
-            if f.line(long) != f.line(last) + 2 { r.fix(f, long, "SpacingBetween", "There must be exactly one blank line between descriptions in a doc comment") }
+            if f.line(long) != f.line(last) + 2 {
+                r.fix(f, long, "SpacingBetween", "There must be exactly one blank line between descriptions in a doc comment")
+                r.begin()
+                let x = last + 1
+                while x < long {
+                    if f.line(x) != f.line(last) {
+                        if f.line(x) == f.line(long) - 1 { break }
+                        r.put(x, "")
+                    }
+                    x += 1
+                }
+                r.end()
+            }
             if starts_small(f.text(long)) { r.error(f, long, "LongNotCapital", "Doc comment long description must start with a capital letter") }
         }
     }
@@ -54,6 +93,7 @@ pub fn doc_comment(f: File, i: i64, mut r: Report) -> i64 {
     let before = f.prev_not(S_DOC_GAP, tags[0] - 1, i)
     if f.line(tags[0]) != f.line(before) + 2 && f.k(before) != T_DOC_COMMENT_OPEN_TAG {
         r.fix(f, tags[0], "SpacingBeforeTags", "There must be exactly one blank line before the tags in a doc comment")
+        f.one_star_line(i, before, tags[0], mut r)
     }
     let groups: Vec<Vec<i64>> = [[]]
     let params: i64 = -1
@@ -83,13 +123,16 @@ pub fn doc_comment(f: File, i: i64, mut r: Report) -> i64 {
         }
         let last = groups[g][groups[g].len() - 1]
         let next = f.next_in(S_TAG_OR_NOTE, last + 3, end)
-        if next >= 0 && f.line(next) != f.line(f.prev_in(S_TAG_OR_TEXT, next - 1, i)) + 2 {
+        let text = if next >= 0 { f.prev_in(S_TAG_OR_TEXT, next - 1, i) } else { -1 }
+        if next >= 0 && f.line(next) != f.line(text) + 2 {
             r.fix(f, last, "SpacingAfterTagGroup", "There must be a single blank line after a tag group")
+            f.one_star_line(i, text, next, mut r)
         }
         for t in padded {
             let want = widest - f.length(t) + 1
             if f.length(t + 1) != want {
                 r.fix(f, t + 1, "TagValueIndent", "Tag value for ${f.string(t)} tag indented incorrectly; expected $want spaces but found ${f.length(t + 1)}")
+                r.put(t + 1, blanks(want))
             }
         }
     }
@@ -101,6 +144,16 @@ pub fn doc_comment(f: File, i: i64, mut r: Report) -> i64 {
         if f.string(tags[n - 1]) != name { r.error(f, tags[n], "TagsNotGrouped", "Tags must be grouped together in a doc comment") }
     }
     ON
+}
+
+/// Leaves one line with just a star between tokens `a` and `b` of the doc comment at `i`.
+priv fn File.one_star_line(f: File, i: i64, a: i64, b: i64, mut r: Report) {
+    if !r.fixing { return }
+    r.begin()
+    let x = a + 1
+    while x < b && f.line(x) != f.line(b) { r.put(x, ""); x += 1 }
+    r.after(a, "${f.eol.text()}${blanks(f.column(i))}*${f.eol.text()}")
+    r.end()
 }
 
 pub fn is_utf8(b: [u8]) -> bool {
@@ -140,14 +193,33 @@ const S_DOCUMENTED: [u64; 4] = both(S_SCOPE_MODIFIERS, set_of([
     T_CLASS, T_INTERFACE, T_TRAIT, T_ENUM, T_FUNCTION, T_FINAL, T_STATIC, T_ABSTRACT, T_CONST, T_VAR, T_READONLY,
 ]))
 
+/// What surrounds the text of a comment on one line.
+priv fn is_comment_sign(c: u8) -> bool { c == '/' || c == '*' || c == ' ' || c == '\t' }
+
+/// Indents line `i` of a block comment by `n`: with tabs if it had some.
+priv fn File.indent_note(f: File, i: i64, n: i64, mut r: Report) {
+    if !r.fixing { return }
+    let by = if f.tab_width == 0 { 4 } else { f.tab_width }
+    let pad = ""
+    if f.source(i)[0] == '\t' && !f.is(i, text_of(f.source(i))) {
+        for _t in 0..(n / by) { pad.push_byte('\t') }
+        pad.push(blanks(n % by))
+    } else { pad = blanks(n) }
+    r.put(i, "$pad${text_of(trim_start(f.text(i)))}")
+}
+
 pub fn block_comment(f: File, i: i64, mut r: Report) -> i64 {
     let head = f.text(i)
     if head.len < 2 || head[0] != '/' || head[1] != '*' { return ON }
     if f.k(i) == T_DOC_COMMENT_OPEN_TAG {
         if f.is_in(f.documented(i), S_DOCUMENTED) || f.k(f.code_before(i - 1)) == T_OPEN_TAG { return ON }
         r.fix(f, i, "WrongStart", "Block comments must be started with /*")
+        r.put(i, "/*")
         let end = f.comment_end(i)
-        if !f.is(end, "*/") { r.fix(f, end, "WrongEnd", "Block comments must be ended with */") }
+        if !f.is(end, "*/") {
+            r.fix(f, end, "WrongEnd", "Block comments must be ended with */")
+            r.put(end, "*/")
+        }
         return ON
     }
     let lines: Vec<i64> = [i]
@@ -166,16 +238,34 @@ pub fn block_comment(f: File, i: i64, mut r: Report) -> i64 {
     for c in all.view_of() { if c != '/' && c != '*' && c != ' ' && c != '\t' && c != '\n' && c != '\r' { empty = false; break } }
     if empty {
         r.fix(f, i, "Empty", "Empty block comment not allowed")
+        r.begin()
+        r.clear(i, lines[lines.len() - 1] + 1)
+        r.end()
         return ON
     }
     let count = lines.len()
     if count == 1 {
-        r.error_if(f, i, f.line(i) != f.line(f.code_from(i + 1)), "SingleLine", "Single line block comment not allowed; use inline (\"// text\") comment instead")
+        let fixable = f.line(i) != f.line(f.code_from(i + 1))
+        r.error_if(f, i, fixable, "SingleLine", "Single line block comment not allowed; use inline (\"// text\") comment instead")
+        if fixable && r.fixing {
+            let t = bytes_of(text_of(all.view_of()).replace(f.eol.text(), ""))
+            let from: u64 = 0
+            let to = t.len
+            while from < to && is_comment_sign(t[from]) { from += 1 }
+            while to > from && is_comment_sign(t[to - 1]) { to -= 1 }
+            r.put(i, "// ${text_of(t[from..to])}${f.eol.text()}")
+        }
         return ON
     }
     let first = trim_both(f.text(i))
     if !same(first, "/*") && !same(first, "/**") {
         r.fix(f, i, "NoNewLine", "Block comment text must start on a new line")
+        if r.fixing {
+            let t = f.text(i)
+            let at: u64 = if t.len > 2 && t[2] == '*' { 3 } else { 2 }
+            let indent = if f.k(i - 1) == T_WHITESPACE { text_of(f.source(i - 1)) } else { "" }
+            r.put(i, "${text_of(t[0..at])}${f.eol.text()}$indent${text_of(t[at..t.len])}")
+        }
         return ON
     }
     let star = f.column(i)
@@ -184,7 +274,10 @@ pub fn block_comment(f: File, i: i64, mut r: Report) -> i64 {
         if n > 1 && n == count - 1 { continue }
         let line = lines[n]
         if f.is_blank(line) {
-            if n == 1 { r.fix(f, line, "HasEmptyLine", "Empty line not allowed at start of comment") }
+            if n == 1 {
+                r.fix(f, line, "HasEmptyLine", "Empty line not allowed at start of comment")
+                r.put(line, "")
+            }
             continue
         }
         let text = trim_start(f.text(line))
@@ -192,15 +285,24 @@ pub fn block_comment(f: File, i: i64, mut r: Report) -> i64 {
         if text[0] == '*' { want = star; stars = true }
         let found = f.indent(line)
         if n == 1 {
-            if found != want { r.fix(f, line, "FirstLineIndent", "First line of comment not aligned correctly; expected ${spaces(want)} but found $found") }
+            if found != want {
+                r.fix(f, line, "FirstLineIndent", "First line of comment not aligned correctly; expected ${spaces(want)} but found $found")
+                f.indent_note(line, want, mut r)
+            }
             if starts_small_valid(text) { r.error(f, line, "NoCapital", "Block comments must start with a capital letter") }
-        } else if found < want { r.fix(f, line, "LineIndent", "Comment line indented incorrectly; expected at least ${spaces(want)} but found $found") }
+        } else if found < want {
+            r.fix(f, line, "LineIndent", "Comment line indented incorrectly; expected at least ${spaces(want)} but found $found")
+            f.indent_note(line, want, mut r)
+        }
     }
     let last = lines[count - 1]
     let text = trim_start(f.text(last))
     if !same(text, "*/") && !same(text, "**/") { r.error(f, last, "CloserSameLine", "Comment closer must be on a new line") } else {
         let want = if stars { star } else { star - 1 }
-        if f.indent(last) != want { r.fix(f, last, "LastLineIndent", "Last line of comment aligned incorrectly; expected ${spaces(want)} but found ${f.indent(last)}") }
+        if f.indent(last) != want {
+            r.fix(f, last, "LastLineIndent", "Last line of comment aligned incorrectly; expected ${spaces(want)} but found ${f.indent(last)}")
+            f.indent_note(last, want, mut r)
+        }
     }
     let before = f.prev_not(S_SPACE, i - 1, 0)
     if (before >= 0 && f.scope_opener(before) == before) || f.k(before) == T_OPEN_TAG || f.k(before) == T_OPEN_TAG_WITH_ECHO {
@@ -249,9 +351,20 @@ pub fn closing_declaration(f: File, i: i64, mut r: Report) -> i64 {
     }
     if end + 1 >= f.n || f.k(end + 1) != T_COMMENT {
         let next = f.next_not(S_SPACE, end + 1, f.n)
-        if next >= 0 && same(rtrim(f.text(next)), want) { r.fix(f, end, "Misplaced", "Expected $want directly after closing brace") }
-        else { r.fix(f, end, "Missing", "Expected $want") }
-    } else if !same(rtrim(f.text(end + 1)), want) { r.fix(f, end, "Incorrect", "Expected $want") }
+        if next >= 0 && same(rtrim(f.text(next)), want) {
+            r.fix(f, end, "Misplaced", "Expected $want directly after closing brace")
+            r.begin()
+            r.clear(end + 1, next)
+            r.put(next, "$want${f.eol.text()}")
+            r.end()
+        } else {
+            r.fix(f, end, "Missing", "Expected $want")
+            r.put(end, "}$want")
+        }
+    } else if !same(rtrim(f.text(end + 1)), want) {
+        r.fix(f, end, "Incorrect", "Expected $want")
+        r.put(end + 1, "$want${f.eol.text()}")
+    }
     ON
 }
 
@@ -269,10 +382,18 @@ pub fn doc_alignment(f: File, i: i64, mut r: Report) -> i64 {
             if f.k(x) != T_DOC_COMMENT_CLOSE_TAG || f.is_blank(x) { continue }
             if f.line(f.prev_not(set_of([T_DOC_COMMENT_WHITESPACE]), x - 1, i)) == f.line(x) { continue }
         }
-        if f.column(x) != want + 1 { r.fix(f, x, "SpaceBeforeStar", "Expected ${spaces(want)} before asterisk; ${f.column(x) - 1} found") }
+        if f.column(x) != want + 1 {
+            r.fix(f, x, "SpaceBeforeStar", "Expected ${spaces(want)} before asterisk; ${f.column(x) - 1} found")
+            if f.column(x) == 1 { r.before(x, blanks(want)) } else { r.put(x - 1, blanks(want)) }
+        }
         if !star || f.line(x + 2) != f.line(x) { continue }
-        if f.k(x + 1) != T_DOC_COMMENT_WHITESPACE { r.fix(f, x, "NoSpaceAfterStar", "Expected 1 space after asterisk; 0 found") }
-        else if f.k(x + 2) == T_DOC_COMMENT_TAG && !f.is(x + 1, " ") { r.fix(f, x, "SpaceAfterStar", "Expected 1 space after asterisk; ${f.length(x + 1)} found") }
+        if f.k(x + 1) != T_DOC_COMMENT_WHITESPACE {
+            r.fix(f, x, "NoSpaceAfterStar", "Expected 1 space after asterisk; 0 found")
+            r.after(x, " ")
+        } else if f.k(x + 2) == T_DOC_COMMENT_TAG && !f.is(x + 1, " ") {
+            r.fix(f, x, "SpaceAfterStar", "Expected 1 space after asterisk; ${f.length(x + 1)} found")
+            r.put(x + 1, " ")
+        }
     }
     ON
 }
@@ -348,8 +469,15 @@ pub fn file_comment(f: File, i: i64, mut r: Report) -> i64 {
         }
         if name == "@author" && !f.is(text, "Squiz Pty Ltd <products@squiz.net>") {
             r.fix(f, tag, "IncorrectAuthor", "Expected \"Squiz Pty Ltd <products@squiz.net>\" for author tag")
+            r.put(text, "Squiz Pty Ltd <products@squiz.net>")
         } else if name == "@copyright" && !is_squiz_copyright(f.text(text)) {
             r.fix(f, tag, "IncorrectCopyright", "Expected \"xxxx-xxxx Squiz Pty Ltd (ABN 77 084 670 600)\" for copyright declaration")
+            // Without a year in it, this program leaves the text alone: the original fills in the current one.
+            let t = f.text(text)
+            if is_year(t, 0) {
+                let years = text_of(t[0..(if t.len > 4 && t[4] == '-' && is_year(t, 5) { 9 } else { 4 })])
+                r.put(text, "$years Squiz Pty Ltd (ABN 77 084 670 600)")
+            }
         }
     }
     for n in 0..FILE_TAGS.len {
@@ -368,7 +496,12 @@ pub fn inline_comment(f: File, i: i64, mut r: Report) -> i64 {
         if f.is(i, "/**") { r.error(f, i, "DocBlock", "Inline doc block comments are not allowed; use \"/* Comment */\" or \"// Comment\" instead") }
     }
     let head = f.text(i)
-    if head.len > 0 && head[0] == '#' { r.fix(f, i, "WrongStyle", "Perl-style comments are not allowed; use \"// Comment\" instead") }
+    if head.len > 0 && head[0] == '#' {
+        r.fix(f, i, "WrongStyle", "Perl-style comments are not allowed; use \"// Comment\" instead")
+        let n: u64 = 0
+        while n < head.len && (head[n] == '#' || head[n] == ' ' || head[n] == '\t') { n += 1 }
+        r.put(i, "// ${text_of(head[n..head.len])}")
+    }
     let before = f.prev_not(S_SPACE, i - 1, 0)
     if f.line(before) == f.line(i) {
         if f.k(before) == T_CLOSE_CURLY_BRACKET { return ON }
@@ -392,15 +525,23 @@ pub fn inline_comment(f: File, i: i64, mut r: Report) -> i64 {
         if trim_both(body).len == 0 { continue }
         let n: u64 = 0
         while n < body.len && body[n] == ' ' { n += 1 }
+        let spaced = n == 1 && !(n < body.len && body[n] == '\t')
         if n < body.len && body[n] == '\t' {
             r.fix(f, line, "TabBefore", "Tab found before comment text; expected \"// ${text_of(trim_start(body))}\" but found \"${text_of(comment)}\"")
         } else if n == 0 { r.fix(f, line, "NoSpaceBefore", "No space found before comment text; expected \"// ${text_of(body)}\" but found \"${text_of(comment)}\"") }
         else if n > 1 { r.fix(f, line, "SpacingBefore", "Expected 1 space before comment text but found $n; use block comment if you need indentation") }
+        if !spaced && r.fixing {
+            let t = f.text(line)
+            let at: u64 = 0
+            while at < t.len && (t[at] == '/' || t[at] == ' ' || t[at] == '\t') { at += 1 }
+            r.put(line, "// ${text_of(t[at..t.len])}")
+        }
         text.push_bytes(trim_both(body))
     }
     let all = text.view_of()
     if all.len == 0 {
         r.fix(f, i, "Empty", "Blank comments are not allowed")
+        r.put(i, "")
         return last + 1
     }
     if starts_small_valid(all) { r.error(f, i, "NotCapital", "Inline comments must start with a capital letter") }
@@ -420,6 +561,10 @@ pub fn inline_comment(f: File, i: i64, mut r: Report) -> i64 {
             y += 1
         }
         r.fix(f, last, code, "There must be no blank line following an inline comment")
+        r.begin()
+        let z = last + 1
+        while z < next && f.line(z) != f.line(next) { r.put(z, ""); z += 1 }
+        r.end()
     }
     last + 1
 }

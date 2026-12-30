@@ -17,6 +17,7 @@ pub fn array_declaration(f: File, i: i64, p: Props, mut r: Report) -> i64 {
         if !keyed { return ON }
         if f.wrong_gap(close, f.prev_not(S_SPACE, close - 1, 0), NEWLINE) is .Some(g) {
             r.error_if(f, close, g.fixable, "AssociativeArrayFound", "When ${if single { "a multi-item" } else { "an" }} array is declared with explicit keys, each value should start on ${g.want}.")
+            f.fix_gap(close, f.prev_not(S_SPACE, close - 1, 0), NEWLINE, g, mut r)
         }
         return ON
     }
@@ -38,6 +39,7 @@ pub fn array_declaration(f: File, i: i64, p: Props, mut r: Report) -> i64 {
         if first < 0 { last = end; continue }
         if f.line(last) == f.line(first) && f.wrong_gap(first, last, NEWLINE) is .Some(g) {
             r.error_if(f, first, g.fixable, "ArrayItemNoNewLine", "Each item in a multi-line array must be on ${g.want}. Found: ${g.found}")
+            f.fix_gap(first, last, NEWLINE, g, mut r)
         }
         last = end
     }
@@ -66,7 +68,33 @@ priv fn File.keeps_indent(f: File, i: i64) -> bool {
     t.len == 1 && (t[0] == '\'' || t[0] == '"') || t.len == 0 || (t[0] != '\'' && t[0] != '"')
 }
 
-pub fn array_indentation(f: File, i: i64, mut r: Report) -> i64 {
+/// Gives the line that token `i` starts an indent of `n`.
+priv fn File.set_indent(f: File, i: i64, n: i64, p: Props, mut r: Report) {
+    if !r.fixing { return }
+    let pad = blanks(n)
+    if p.wp_array_tabs {
+        let by = if f.tab_width > 0 { f.tab_width } else { 4 }
+        pad = ""
+        for _t in 0..(n / by) { pad.push_byte('\t') }
+        pad.push(blanks(n % by))
+    }
+    if f.column(i) == 1 { r.before(i, pad) } else { r.put(i - 1, pad) }
+}
+
+/// The same for a line that may be inside a comment.
+priv fn File.set_item_indent(f: File, i: i64, n: i64, p: Props, mut r: Report) {
+    if f.column(i) != 1 || f.k(i) != T_COMMENT { f.set_indent(i, n, p, mut r); return }
+    let pad = blanks(n)
+    if p.wp_array_tabs {
+        let by = if f.tab_width > 0 { f.tab_width } else { 4 }
+        pad = ""
+        for _t in 0..(n / by) { pad.push_byte('\t') }
+        pad.push(blanks(n % by))
+    }
+    r.put(i, "$pad${text_of(trim_start(f.text(i)))}")
+}
+
+pub fn array_indentation(f: File, i: i64, p: Props, mut r: Report) -> i64 {
     let Some((open, close)) = f.array_ends(i) else { return ON }
     if f.line(open) == f.line(close) { return ON }
     let base = f.item_indent(open)
@@ -74,6 +102,7 @@ pub fn array_indentation(f: File, i: i64, mut r: Report) -> i64 {
     if found != base {
         let fixable = found == 0 || (f.k(close - 1) == T_WHITESPACE && f.column(close - 1) == 1)
         r.error_if(f, close, fixable, "CloseBraceNotAligned", "Array closer not aligned correctly; expected $base space(s) but found $found")
+        if fixable { f.set_indent(close, base, p, mut r) }
     }
     let want = base + if f.tab_width > 0 { f.tab_width } else { 4 }
     let last = open
@@ -90,7 +119,10 @@ pub fn array_indentation(f: File, i: i64, mut r: Report) -> i64 {
             if f.k(x) != T_WHITESPACE { continue }
         }
         let at = f.column(first) - 1
-        if at != want { r.fix(f, first, "ItemNotAligned", "Array item not aligned correctly; expected $want spaces but found $at") }
+        if at != want {
+            r.fix(f, first, "ItemNotAligned", "Array item not aligned correctly; expected $want spaces but found $at")
+            f.set_indent(first, want, p, mut r)
+        }
         if f.line(first) == f.line(item.end) { continue }
         let x = first + 1
         while x <= item.end && !(f.line(x) != f.line(first) && f.column(x) == 1 && !f.keeps_indent(x)) { x += 1 }
@@ -98,12 +130,38 @@ pub fn array_indentation(f: File, i: i64, mut r: Report) -> i64 {
         if second < 0 {
             if f.line(item.end) != f.line(end) && f.k(end) == T_COMMA && f.column(end) - 1 != want {
                 r.fix(f, end, "MultiLineArrayItemCommaNotAligned", "Comma after multi-line array item not aligned correctly; expected $want spaces, but found ${f.column(end) - 1}")
+                f.set_indent(end, want, p, mut r)
             }
             continue
         }
         let at2 = f.item_indent(second)
         let want2 = want + std.num.max(at2 - at, 0)
-        if at2 != want2 { r.fix(f, second, "MultiLineArrayItemNotAligned", "Multi-line array item not aligned correctly; expected $want2 spaces, but found $at2") }
+        if at2 == want2 { continue }
+        r.fix(f, second, "MultiLineArrayItemNotAligned", "Multi-line array item not aligned correctly; expected $want2 spaces, but found $at2")
+        if !r.counts(f) { continue }
+        r.group()
+        f.set_item_indent(second, want2, p, mut r)
+        x = second + 1
+        while x <= item.end {
+            if f.column(x) != 1 {
+                if f.line(x) == f.line(item.end) { break }
+                x += 1
+                continue
+            }
+            x = f.next_not(S_GAPS, x, end)
+            if x < 0 { break }
+            if !f.keeps_indent(x) {
+                let had = f.item_indent(x)
+                let now = std.num.max(want2 + had - at2, 0)
+                if had != now { f.set_item_indent(x, now, p, mut r) }
+            }
+            x += 1
+        }
+        if f.line(item.end) != f.line(end) && f.k(end) == T_COMMA && f.column(end) - 1 != want {
+            r.fix(f, end, "MultiLineArrayItemCommaNotAligned", "Comma after array item not aligned correctly; expected $want spaces, but found ${f.column(end) - 1}")
+            f.set_indent(end, want, p, mut r)
+        }
+        r.ungroup()
     }
     ON
 }
@@ -115,6 +173,7 @@ pub fn array_key_spacing(f: File, i: i64, mut r: Report) -> i64 {
     if first == close {
         if f.wrong_gap(i, close, 0) is .Some(g) {
             r.error_if(f, i, g.fixable, "SpacesBetweenBrackets", "There should be ${g.want} between the square brackets for an array assignment without an explicit key. Found: ${g.found}")
+            f.fix_gap(i, close, 0, g, mut r)
         }
         return ON
     }
@@ -124,17 +183,37 @@ pub fn array_key_spacing(f: File, i: i64, mut r: Report) -> i64 {
     let after = f.k(i + 1) == T_WHITESPACE
     let before = f.k(close - 1) == T_WHITESPACE
     if plain {
-        if after || before { r.fix(f, i, "SpacesAroundArrayKeys", "Array keys must NOT be surrounded by spaces if they only contain a string or an integer.") }
+        if after || before {
+            r.fix(f, i, "SpacesAroundArrayKeys", "Array keys must NOT be surrounded by spaces if they only contain a string or an integer.")
+            if after {
+                r.begin()
+                f.clear_space(i + 1, mut r)
+                r.end()
+            }
+            if before {
+                r.begin()
+                r.clear(f.prev_not(S_SPACE, close - 1, 0) + 1, close)
+                r.end()
+            }
+        }
         return ON
     }
-    if !after || !before { r.fix(f, i, "NoSpacesAroundArrayKeys", "Array keys must be surrounded by spaces unless they contain a string or an integer.") }
+    if !after || !before {
+        r.fix(f, i, "NoSpacesAroundArrayKeys", "Array keys must be surrounded by spaces unless they contain a string or an integer.")
+        r.begin()
+        if !after { r.after(i, " ") }
+        if !before { r.before(close, " ") }
+        r.end()
+    }
     if after && f.wrong_gap(i, first, 1) is .Some(g) {
         r.error_if(f, i, g.fixable, "TooMuchSpaceBeforeKey", "There should be exactly ${g.want} before the array key. Found: ${g.found}")
+        f.fix_gap(i, first, 1, g, mut r)
     }
     if before {
         let last = f.prev_not(S_SPACE, close - 1, 0)
         if f.wrong_gap(last, close, 1) is .Some(g) {
             r.error_if(f, last, g.fixable, "TooMuchSpaceAfterKey", "There should be exactly ${g.want} after the array key. Found: ${g.found}")
+            f.fix_gap(last, close, 1, g, mut r)
         }
     }
     ON
@@ -178,6 +257,7 @@ pub fn array_arrows(f: File, i: i64, p: Props, mut r: Report) -> i64 {
         while x >= 0 {
             if f.k(x - 1) == T_WHITESPACE && f.length(x - 1) != 1 {
                 r.warn_fix(f, x, "SpaceBeforeDoubleArrow", "Expected 1 space between \"${f.string(x - 2)}\" and double arrow; ${f.length(x - 1)} found")
+                r.put(x - 1, " ")
             }
             x = f.next_kind(T_DOUBLE_ARROW, x + 1, close)
         }
@@ -230,10 +310,20 @@ pub fn array_arrows(f: File, i: i64, p: Props, mut r: Report) -> i64 {
             if x.column + 2 == f.column(x.arrow) && same_line { continue }
             let code = "${if odd { "MultilineItem" } else { "LongIndex" }}${if before == 0 { "NoSpace" } else { "Space" }}BeforeDoubleArrow"
             r.warn_fix(f, x.arrow, code, "Expected 1 space between \"${f.string(x.last)}\" and double arrow; ${gap(before)} found.")
+            r.begin()
+            r.clear(x.last + 1, x.arrow)
+            r.after(x.last, " ")
+            r.end()
             continue
         }
         let space = want - f.column(x.last) - f.length(x.last)
         r.warn_fix(f, x.arrow, "DoubleArrowNotAligned", "Array double arrow not aligned correctly; expected $space space(s) between \"${f.string(x.last)}\" and double arrow, but found ${gap(before)}.")
+        if before == 0 || before == NEWLINE {
+            r.begin()
+            r.clear(x.last + 1, x.arrow)
+            r.after(x.last, blanks(space))
+            r.end()
+        } else if space > before { r.after(x.arrow - 1, blanks(space - before)) } else { r.put(x.arrow - 1, blanks(space)) }
     }
     ON
 }
