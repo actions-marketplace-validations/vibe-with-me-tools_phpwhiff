@@ -29,14 +29,18 @@ Usage: phpwhiff [options] <file or folder> ...
   --ignore-annotations     do not heed phpcs: comments
   --stdin-path=<path>      the name to give to code read from standard input
   --colors, --no-colors    color the report or not
+  --fix                    fix what can be fixed, in the files themselves, as phpcbf does
+  --suffix=<text>          with --fix: leave the files alone and write the fixed code
+                           to files with this added to their names
   --partial                run even if the standard has rules that phpwhiff lacks
   -                        read the code from standard input
   --version, -h, --help
 
-Exit code: 0 clean, 1 problems found, 2 some of them phpcbf can fix, 3 the run failed.
+Exit code: 0 clean, 1 problems found, 2 some of them --fix can fix, 3 the run failed.
+With --fix: 0 nothing to fix, 1 all fixed that can be, 2 some files were not, 3 the run failed.
 "#
 
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.3.0"
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let args = std.os.args()
@@ -116,7 +120,15 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     }
     if o.stdin {
         if checks_syntax(rules) { o.note(lint_text(o.php, if o.stdin_path == "" { "STDIN" } else { o.stdin_path }, src.view_of())) }
-        results.push(check_source(if o.stdin_path == "" { "STDIN" } else { o.stdin_path }, src.view_of().to_vec(), rules, o))
+        let name = if o.stdin_path == "" { "STDIN" } else { o.stdin_path.clone() }
+        if o.fix {
+            let new = fix_source(name, src.view_of().to_vec(), rules, o)
+            // Code that can't be fixed comes back as it was.
+            if new.result.stuck { std.sys.Stdio.eprintln("phpwhiff: $name was not fixed: ${new.result.why}") }
+            std.sys.Stdio.write_out(if new.result.stuck { src.view_of() } else { new.text.view_of() })?
+            return 1
+        }
+        results.push(check_source(name, src.view_of().to_vec(), rules, o))
     } else {
         if o.files.len() == 0 { fail Trouble { text: "You must supply at least one file or directory to process. Run phpwhiff --help." } }
         let files = find_files(rules, o)?
@@ -131,6 +143,19 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     let ms = (std.perf.now_ns() - began) / 1000000
     let memory = (std.perf.peak_rss_bytes() ?? 0) / 1048576
     let time = "Time: ${if ms < 1000 { "${ms}ms" } else { seconds(ms) }}; Memory: ${memory}MB\n\n"
+    if o.fix {
+        let text = fix_report(results, o, time)
+        std.sys.Stdio.write_out(if o.colors { text } else { plain_text(text.view_of()) })?
+        let fixed: i64 = 0
+        let left = add_up(results).fixable
+        for x in results {
+            fixed += x.fixed
+            if !x.stuck { continue }
+            left += 1
+            std.sys.Stdio.eprintln("phpwhiff: ${x.path} was not fixed: ${x.why}")
+        }
+        return if left > 0 { 2 } else if fixed > 0 { 1 } else { 0 }
+    }
     let on_screen = o.reports.len() == 0
     for w in o.reports { if w.file == "" { on_screen = true } }
     if o.reports.len() == 0 { o.reports.push(Wanted { kind: "full", file: "" }) }
@@ -149,7 +174,6 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     if t.errors + t.warnings == 0 { 0 } else if t.fixable == 0 { 1 } else { 2 }
 }
 
-/// One sign for each file: E for errors, W for warnings, S for a skipped file and a dot for a clean one.
 priv fn checks_syntax(r: Rules) -> bool {
     for n in r.on { if RULE_NAMES[n.to_u64()] == SYNTAX { return true } }
     false
@@ -160,12 +184,17 @@ priv fn Options.note(mut o: Options, faults: Option<Vec<Fault>>) needs { std.sys
     if faults is .Some(x) { o.faults = x.clone() } else if !o.quiet { std.sys.Stdio.eprintln("phpwhiff: PHP was not found, so $SYNTAX did not check anything.") }
 }
 
+/// One sign for each file: E for errors, W for warnings, S for a skipped file and a dot for a clean one.
+/// While fixing, F is a fixed file and E one that could not be.
 priv fn show_progress(results: [Result], o: Options) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.new()
     let total = results.len
     for i in 0..total {
         let r = results[i]
         let (sign, color) = if r.ignored { ("S", "") }
+            else if o.fix && (r.stuck || r.fixable > 0) { ("E", "\u{1b}[31m") }
+            else if o.fix && r.fixed > 0 { ("F", "\u{1b}[32m") }
+            else if o.fix { (".", "") }
             else if r.errors > 0 { ("E", if r.fixable > 0 { "\u{1b}[32m" } else { "\u{1b}[31m" }) }
             else if r.warnings > 0 { ("W", if r.fixable > 0 { "\u{1b}[32m" } else { "\u{1b}[33m" }) }
             else { (".", "") }

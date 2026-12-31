@@ -37,7 +37,48 @@ Then there are these checks:
 - **Options:** `tools/options.sh` calls both in 115 ways in a made-up project, and compares output and exit
   codes. 112 are the same. The other three are `--version`, `-i`, and an encoding other than UTF-8.
 
-What you may notice:
+## Fixing
+
+`tools/compare_fix.py` lets `phpcbf` and `phpwhiff --fix` fix copies of the same files and compares the results byte for
+byte. The files are PHP from WooCommerce, WordPress, Laravel and Symfony, and other packages.
+
+| Standard | Real files | Nothing to fix | The same after fixing | Neither can fix | Different |
+|---|---|---|---|---|---|
+| WordPress | 19,356 | 5,202 | 14,131 | 4 | 7, and 12 where `phpcbf` stops |
+| PSR-12 | 19,356 | 7,849 | 11,506 | 1 | 0 |
+
+On 12 files `phpcbf` stops with a PHP error of its own. The seven that differ are ones it breaks: see below. With
+`--check` the script also has PHP compile each file before and after, and compares the instructions, the names and the
+texts:
+
+| Standard | Files changed | Same code | Same code, other white space in the HTML | Written another way on purpose | No valid PHP 8.3 before | Broken or other code |
+|---|---|---|---|---|---|---|
+| WordPress | 14,150 | 13,873 | 16 | 184 | 77 | 0 |
+| PSR-12 | 11,506 | 10,436 | 1,003 | 0 | 67 | 0 |
+
+PSR-12 wants spaces in place of tabs, also in the HTML of a template, so the white space of that HTML changes. The
+WordPress rules rewrite some code on purpose, such as `dirname( __FILE__ )` to `__DIR__`. Without those rules, the
+code of these files stays the same too.
+
+The 941 test files of PHP_CodeSniffer, WordPressCS and PHPCSExtra are full of odd and broken code. They come out the
+same too, but for the cases below, and so do 700 real files that were damaged at random, but for one of them.
+
+`tools/fixing.sh` calls both in 37 ways and compares the output, the exit codes, the files and their rights. All are
+the same.
+
+What `phpwhiff --fix` does in another way, on purpose:
+
+- **Code that `phpcbf` breaks:** phpwhiff leaves the spot as it is and still reports it. `phpcbf` takes away the
+  semicolon behind `fn() => function () { ... };`, moves the end mark of a heredoc without its text, swaps tabs in a
+  heredoc for spaces, and writes `new() namespace\Name()`.
+- **Unfinished merges:** a file with the marks that Git leaves in a conflict is left alone. `phpcbf` puts spaces
+  between the marks.
+- **Writing:** a copy of the old file is kept until the new one is written. `phpcbf` keeps none.
+- **Copyright year:** `Squiz.Commenting.FileComment` adds this year to a copyright line that has none. phpwhiff leaves
+  the line alone. No standard here uses that part of the rule.
+- **Files on which `phpcbf` stops** with a PHP error of its own: phpwhiff fixes them.
+
+## What you may notice
 
 - **Order of files:** phpwhiff lists files by name. PHP_CodeSniffer takes them as the disk returns them.
 - **Errors of the run itself:** these go to standard error, not into the report.

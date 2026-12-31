@@ -53,13 +53,23 @@ pub fn superfluous_whitespace(f: File, i: i64, p: Props, mut r: Report) -> i64 {
     if k == T_OPEN_TAG {
         if i == 0 { return ON }
         for x in 0..i { if f.k(x) != T_INLINE_HTML { return ON } }
-        if is_only_space(f.join(0, i)) { r.fix(f, i, "StartFile", "Additional whitespace found at start of file") }
+        if is_only_space(f.join(0, i)) {
+            r.fix(f, i, "StartFile", "Additional whitespace found at start of file")
+            r.begin()
+            r.clear(0, i)
+            r.end()
+        }
         return ON
     }
     if k == T_CLOSE_TAG {
         if i + 1 >= f.n { return ON }
         for x in (i + 1)..f.n { if f.k(x) != T_INLINE_HTML { return ON } }
-        if is_only_space(f.join(i + 1, f.n - i - 1)) { r.fix(f, i, "EndFile", "Additional whitespace found at end of file") }
+        if is_only_space(f.join(i + 1, f.n - i - 1)) {
+            r.fix(f, i, "EndFile", "Additional whitespace found at end of file")
+            r.begin()
+            r.clear(i + 1, f.n)
+            r.end()
+        }
         return ON
     }
     let line = f.line(i)
@@ -69,14 +79,28 @@ pub fn superfluous_whitespace(f: File, i: i64, p: Props, mut r: Report) -> i64 {
     let end = t.len
     while end > 0 && (t[end - 1] == '\n' || (t[end - 1] == '\r' && f.eol != Eol.Lf)) { end -= 1 }
     if end > 0 {
-        if is_trimmed(t[end - 1]) && t[end - 1] != 0x0C { r.fix(f, i, "EndLine", "Whitespace found at end of line") }
+        if is_trimmed(t[end - 1]) && t[end - 1] != 0x0C {
+            r.fix(f, i, "EndLine", "Whitespace found at end of line")
+            r.put(i, "${text_of(trim_tail(t[0..end]))}${f.eol.text()}")
+        }
     } else if f.line(i - 1) == line {
         let before = f.text(i - 1)
-        if before.len > 0 && is_trimmed(before[before.len - 1]) && before[before.len - 1] != 0x0C { r.fix(f, i - 1, "EndLine", "Whitespace found at end of line") }
+        if before.len > 0 && is_trimmed(before[before.len - 1]) && before[before.len - 1] != 0x0C {
+            r.fix(f, i - 1, "EndLine", "Whitespace found at end of line")
+            r.put(i - 1, trim_tail(before))
+        }
     }
     if f.line(i - 1) < line && f.line(i - 2) == f.line(i - 1) && f.within(i, S_FUNCTIONS) && f.inner_cond_kind(i) != T_ANON_CLASS {
         let lines = f.line(f.next_not(S_SPACE, i, f.n)) - line
-        if lines > 1 { r.fix(f, i, "EmptyLines", "Functions must not contain multiple empty lines in a row; found $lines empty lines") }
+        if lines > 1 {
+            r.fix(f, i, "EmptyLines", "Functions must not contain multiple empty lines in a row; found $lines empty lines")
+            let next = f.next_not(S_SPACE, i, f.n)
+            let x = i
+            r.begin()
+            while f.line(x) != f.line(next) { r.put(x, ""); x += 1 }
+            r.before(x, f.eol.text())
+            r.end()
+        }
     }
     ON
 }
@@ -110,8 +134,30 @@ pub fn scope_keyword_spacing(f: File, i: i64, mut r: Report) -> i64 {
         if f.next_kind(T_VARIABLE, next + 1, end) >= 0 && f.line(i) != f.line(next) && f.line(next) != f.line(end) { return ON }
     }
     let found = if f.k(i + 1) != T_WHITESPACE { "0" } else if f.line(i + 2) != f.line(i) { "newline" } else { "${f.length(i + 1)}" }
-    if found != "1" { r.fix(f, i, "Incorrect", "Scope keyword \"${f.string(i)}\" must be followed by a single space; found $found") }
+    if found != "1" {
+        r.fix(f, i, "Incorrect", "Scope keyword \"${f.string(i)}\" must be followed by a single space; found $found")
+        if found == "0" { r.after(i, " ") } else {
+            r.begin()
+            f.clear_space(i + 2, mut r)
+            r.put(i + 1, " ")
+            r.end()
+        }
+    }
     ON
+}
+
+/// Empties the white space from token `i` on.
+pub fn File.clear_space(f: File, i: i64, mut r: Report) {
+    let x = i
+    while r.fixing && f.k(x) == T_WHITESPACE { r.put(x, ""); x += 1 }
+}
+
+/// Puts `text` where the white space after token `i` is.
+pub fn File.space_out(f: File, i: i64, text: str, mut r: Report) {
+    r.begin()
+    if text != "" { r.after(i, text) }
+    f.clear_space(i + 1, mut r)
+    r.end()
 }
 
 /// The gap at token `i` between two others.
@@ -170,6 +216,7 @@ pub fn lower_case_word(f: File, i: i64, mut r: Report) -> i64 {
     let t = f.text(i)
     if has_upper(t) {
         r.fix(f, i, "FoundUppercase", "${upper_text(t)} keyword must be lowercase; expected \"${lower_text(t)}\" but found \"${text_of(t)}\"")
+        r.put(i, lower_text(t))
     }
     ON
 }
@@ -191,13 +238,17 @@ pub fn argument_declaration_spacing(f: File, i: i64, p: Props, mut r: Report) ->
 priv fn modifier_spacing(f: File, at: i64, variable: i64, code: str, what: str, mut r: Report) {
     let next = f.next_not(S_SPACE, at + 1, variable)
     let found = if next >= 0 && f.line(at) != f.line(next) { "newline" } else if f.k(at + 1) == T_WHITESPACE { "${f.length(at + 1)}" } else { "0" }
-    if found != "1" { r.fix(f, at, code, "Expected 1 space after $what; $found found") }
+    if found != "1" {
+        r.fix(f, at, code, "Expected 1 space after $what; $found found")
+        f.space_out(at, " ", mut r)
+    }
 }
 
 priv fn mark_spacing(f: File, at: i64, name: str, code: str, what: str, mut r: Report) {
     if f.k(at + 1) != T_WHITESPACE { return }
     let found = if f.line(at) != f.line(at + 2) { "newline" } else { "${f.length(at + 1)}" }
     r.fix(f, at, code, "Expected 0 spaces after $what operator for argument \"$name\"; $found found")
+    f.space_out(at, "", mut r)
 }
 
 priv fn parameter_spacing(f: File, owner: i64, open: i64, p: Props, mut r: Report) {
@@ -208,6 +259,7 @@ priv fn parameter_spacing(f: File, owner: i64, open: i64, p: Props, mut r: Repor
         if close - open != 1 {
             let found = if multi { "newline" } else { "${f.length(open + 1)}" }
             r.fix(f, open, "SpacingBetween", "Expected 0 spaces between parenthesis of function declaration; $found found")
+            f.space_out(open, "", mut r)
         }
         return
     }
@@ -220,13 +272,17 @@ priv fn parameter_spacing(f: File, owner: i64, open: i64, p: Props, mut r: Repor
             let eq = a.equal_token
             let before = if f.line(a.token) != f.line(eq) { NEWLINE } else if f.k(a.token + 1) == T_WHITESPACE { f.length(a.token + 1) } else { 0 }
             if before != p.equals_spacing {
-                r.error_if(f, eq, f.next_not(S_SPACE, a.token + 1, eq) < 0, "SpaceBeforeEquals",
+                let fixable = f.next_not(S_SPACE, a.token + 1, eq) < 0
+                r.error_if(f, eq, fixable, "SpaceBeforeEquals",
                     "Incorrect spacing between argument \"$name\" and equals sign; expected ${p.equals_spacing} but found ${gap(before)}")
+                if fixable { f.space_out(a.token, blanks(p.equals_spacing), mut r) }
             }
             let after = if f.line(eq) != f.line(a.default_token) { NEWLINE } else if f.k(eq + 1) == T_WHITESPACE { f.length(eq + 1) } else { 0 }
             if after != p.equals_spacing {
-                r.error_if(f, eq, f.next_not(S_SPACE, eq + 1, a.default_token) < 0, "SpaceAfterEquals",
+                let fixable = f.next_not(S_SPACE, eq + 1, a.default_token) < 0
+                r.error_if(f, eq, fixable, "SpaceAfterEquals",
                     "Incorrect spacing between default value and equals sign for argument \"$name\"; expected ${p.equals_spacing} but found ${gap(after)}")
+                if fixable { f.space_out(eq, blanks(p.equals_spacing), mut r) }
             }
         }
         if a.hint_token >= 0 {
@@ -238,6 +294,7 @@ priv fn parameter_spacing(f: File, owner: i64, open: i64, p: Props, mut r: Repor
                 for c in bytes_of(space) { if c != ' ' { plain = false } }
                 let found = if plain { "${space.len()}" } else { "\"${visible(space)}\"" }
                 r.fix(f, a.hint_end, "SpacingAfterHint", "Expected 1 space between type hint and argument \"$name\"; $found found")
+                f.space_out(a.hint_end, " ", mut r)
             }
         }
         if a.visibility_token >= 0 {
@@ -252,6 +309,19 @@ priv fn parameter_spacing(f: File, owner: i64, open: i64, p: Props, mut r: Repor
         let before = if f.line(f.code_before(comma - 1)) != f.line(comma) { "newline" } else if f.k(comma - 1) == T_WHITESPACE { "${f.length(comma - 1)}" } else { "0" }
         if before != "0" {
             r.fix(f, comma, "SpaceBeforeComma", "Expected 0 spaces between argument \"${f.string(params[n - 1].token)}\" and comma; $before found")
+            if r.fixing {
+                let last = f.code_before(comma - 1)
+                r.begin()
+                r.after(last, ",")
+                r.put(comma, "")
+                if f.line(comma) == f.line(f.code_from(comma + 1)) { f.clear_space(comma + 1, mut r) } else {
+                    let x = comma - 1
+                    while f.k(x) == T_WHITESPACE && f.line(x) != f.line(last) { r.put(x, ""); x -= 1 }
+                    x = comma + 1
+                    while f.k(x) == T_WHITESPACE && f.line(x) == f.line(comma) { r.put(x, ""); x += 1 }
+                }
+                r.end()
+            }
         }
         if multi && f.line(f.next_not(S_EMPTY_TOKENS, comma + 1, close)) != f.line(comma) { continue }
         let after = if f.k(comma + 1) == T_WHITESPACE { f.length(comma + 1) } else { 0 }
@@ -270,15 +340,18 @@ priv fn parameter_spacing(f: File, owner: i64, open: i64, p: Props, mut r: Repor
         }
         let code = if after == 0 { "NoSpaceBefore$short" } else { "SpacingBefore$short" }
         r.fix(f, comma, code, "Expected 1 space between comma and $kind \"$next\"; $after found")
+        if after == 0 { r.after(comma, " ") } else { r.put(comma + 1, " ") }
     }
     if multi { return }
     let last = if f.k(close - 1) == T_WHITESPACE { f.length(close - 1) } else { 0 }
     if last != p.argument_before_close {
         r.fix(f, close, "SpacingBeforeClose", "Expected ${p.argument_before_close} spaces before closing parenthesis; $last found")
+        if last == 0 { r.before(close, blanks(p.argument_before_close)) } else { r.put(close - 1, blanks(p.argument_before_close)) }
     }
     let first = if f.k(open + 1) == T_WHITESPACE { f.length(open + 1) } else { 0 }
     if first != p.argument_after_open {
         r.fix(f, open, "SpacingAfterOpen", "Expected ${p.argument_after_open} spaces after opening parenthesis; $first found")
+        if first == 0 { r.after(open, blanks(p.argument_after_open)) } else { r.put(open + 1, blanks(p.argument_after_open)) }
     }
 }
 
@@ -332,16 +405,25 @@ pub fn multi_line_declaration(f: File, i: i64, mut r: Report) -> i64 {
     let closure = f.k(i) == T_CLOSURE
     if f.is_ci(i, "function") {
         let found = f.gap_at(i + 1)
-        if found != "1" { r.fix(f, i, "SpaceAfterFunction", "Expected 1 space after FUNCTION keyword; $found found") }
+        if found != "1" {
+            r.fix(f, i, "SpaceAfterFunction", "Expected 1 space after FUNCTION keyword; $found found")
+            if found == "0" { r.after(i, " ") } else { r.put(i + 1, " ") }
+        }
     }
     if !closure && f.declared_name(i) is .Some(_) {
         let found = f.gap_at(open - 1)
-        if found != "0" { r.fix(f, open, "SpaceBeforeOpenParen", "Expected 0 spaces before opening parenthesis; $found found") }
+        if found != "0" {
+            r.fix(f, open, "SpaceBeforeOpenParen", "Expected 0 spaces before opening parenthesis; $found found")
+            r.put(open - 1, "")
+        }
         if !f.function(i).has_body {
             let end = f.next_kind(T_SEMICOLON, close, f.n)
             if end >= 0 {
                 let gap = f.gap_at(end - 1)
-                if gap != "0" { r.fix(f, end, "SpaceBeforeSemicolon", "Expected 0 spaces before semicolon; $gap found") }
+                if gap != "0" {
+                    r.fix(f, end, "SpaceBeforeSemicolon", "Expected 0 spaces before semicolon; $gap found")
+                    r.put(end - 1, "")
+                }
             }
         }
     }
@@ -354,7 +436,10 @@ pub fn multi_line_declaration(f: File, i: i64, mut r: Report) -> i64 {
                 let found = if f.k(x) != T_WHITESPACE { "0" } else if f.is(x, "\t") { r"\t" } else { "${f.length(x)}" }
                 let code = if after { "SpaceAfterUse" } else { "SpaceBeforeUse" }
                 let side = if after { "after" } else { "before" }
-                if found != "1" { r.fix(f, u, code, "Expected 1 space $side USE keyword; found $found") }
+                if found != "1" {
+                    r.fix(f, u, code, "Expected 1 space $side USE keyword; found $found")
+                    if found != "0" { r.put(x, " ") } else if after { r.after(u, " ") } else { r.before(u, " ") }
+                }
             }
         }
     }
@@ -363,6 +448,11 @@ pub fn multi_line_declaration(f: File, i: i64, mut r: Report) -> i64 {
         let last = f.prev_not(S_SPACE, close - 1, open)
         if f.line(last) != f.line(close) {
             r.error_if(f, close, !f.blank(last), "CloseBracketNewLine", "There must not be a newline before the closing parenthesis of a single-line function declaration")
+            if !f.blank(last) {
+                r.begin()
+                r.clear(last + 1, close)
+                r.end()
+            }
         }
         return ON
     }
@@ -375,17 +465,36 @@ pub fn multi_line_declaration(f: File, i: i64, mut r: Report) -> i64 {
             let prev = f.prev_not(S_EMPTY_TOKENS, brace - 1, end)
             moved = f.line(prev) != f.line(brace)
             r.error_if(f, brace, moved, "NewlineBeforeOpenBrace", "The closing parenthesis and the opening brace of a multi-line function declaration must be on the same line")
+            if moved { f.raise_brace(prev, brace, mut r) }
         }
         if !moved {
             let length = if f.k(brace - 1) != T_WHITESPACE { 0 } else { f.text(brace - 1).len }
             if length != 1 {
                 r.fix(f, brace - 1, "SpaceBeforeOpenBrace", "There must be a single space between the closing parenthesis/return type and the opening brace of a multi-line function declaration; found $length spaces")
+                if length == 0 { r.before(brace, " ") } else { r.put(brace - 1, " ") }
             }
         }
     }
     multi_line_bracket(f, open, "function", mut r)
     if second >= 0 { multi_line_bracket(f, second, "use", mut r) }
     ON
+}
+
+/// Moves the opening brace `brace` up behind token `prev`.
+priv fn File.raise_brace(f: File, prev: i64, brace: i64, mut r: Report) {
+    if !r.fixing { return }
+    r.begin()
+    r.after(prev, " {")
+    let last = f.prev_not(S_SPACE, brace - 1, 0)
+    let next = f.next_not(S_SPACE, brace + 1, f.n)
+    if f.line(last) < f.line(brace) && f.line(next) > f.line(brace) {
+        // The brace has a line to itself, which goes.
+        for x in (last + 1)..next { if f.line(x) == f.line(brace) { r.put(x, "") } }
+    } else {
+        r.put(brace, "")
+        if f.line(next) == f.line(brace) && brace + 1 != next { r.put(brace + 1, "") }
+    }
+    r.end()
 }
 
 pub fn multi_line_arguments(f: File, i: i64, indent: i64, what: str, mut r: Report) {
@@ -397,12 +506,14 @@ pub fn multi_line_arguments(f: File, i: i64, indent: i64, what: str, mut r: Repo
     let close = own_close
     if f.line(close) != f.line(f.paren_opener(close)) && f.line(f.prev_not(S_SPACE, close - 1, 0)) == f.line(close) {
         r.fix(f, close, "CloseBracketLine", "The closing parenthesis of a multi-line $what declaration must be on a new line")
+        r.before(close, f.eol.text())
     }
     let second = f.use_opener(i)
     if second >= 0 {
         close = f.paren_closer(second)
         if f.line(close) != f.line(f.paren_opener(close)) && f.line(f.prev_not(S_SPACE, close - 1, 0)) == f.line(close) {
             r.fix(f, close, "UseCloseBracketLine", "The closing parenthesis of a multi-line use declaration must be on a new line")
+            r.before(close, f.eol.text())
         }
     }
     x = f.paren_opener(i)
@@ -416,12 +527,16 @@ pub fn multi_line_arguments(f: File, i: i64, indent: i64, what: str, mut r: Repo
             let found: i64 = 0
             if k == T_WHITESPACE && f.line(x) != f.line(x + 1) {
                 r.fix(f, x, "EmptyLine", "Blank lines are not allowed in a multi-line $what declaration")
+                r.put(x, "")
                 x += 1
                 continue
             }
             if k == T_WHITESPACE { found = f.length(x) }
             else if k == T_DOC_COMMENT_WHITESPACE { found = f.length(x); want += 1 }
-            if want != found { r.fix(f, x, "Indent", "Multi-line $what declaration not indented correctly; expected $want spaces but found $found") }
+            if want != found {
+                r.fix(f, x, "Indent", "Multi-line $what declaration not indented correctly; expected $want spaces but found $found")
+                if found == 0 { r.before(x, blanks(want)) } else { r.put(x, blanks(want)) }
+            }
             line = f.line(x)
         }
         let skip: i64 = -1
@@ -444,6 +559,7 @@ pub fn multi_line_bracket(f: File, open: i64, what: str, mut r: Report) {
         let next = f.code_from(open + 1)
         if f.line(next) == f.line(open) {
             r.fix(f, next, "${prefix}FirstParamSpacing", "The first parameter of a multi-line $what declaration must be on the line after the opening bracket")
+            r.after(open, f.eol.text())
         }
     }
     let x = open + 1
@@ -453,7 +569,10 @@ pub fn multi_line_bracket(f: File, open: i64, what: str, mut r: Report) {
         if f.attribute_closer(x) >= 0 { x = f.attribute_closer(x) + 1; continue }
         if f.k(x) == T_COMMA {
             let next = f.code_from(x + 1)
-            if f.line(next) == f.line(x) { r.fix(f, next, "${prefix}OneParamPerLine", "Multi-line $what declarations must define one parameter per line") }
+            if f.line(next) == f.line(x) {
+                r.fix(f, next, "${prefix}OneParamPerLine", "Multi-line $what declarations must define one parameter per line")
+                r.after(x, f.eol.text())
+            }
         }
         x += 1
     }
@@ -485,6 +604,7 @@ pub fn control_signature(f: File, i: i64, p: Props, mut r: Report) -> i64 {
     if found != want {
         let s = if want == 1 { "" } else { "s" }
         r.fix(f, i, "SpaceAfterKeyword", "Expected $want space$s after ${upper_text(f.text(i))} keyword; ${gap(found)} found")
+        if found == 0 { r.after(i, blanks(want)) } else { r.put(i + 1, blanks(want)) }
     }
     if close >= 0 && open >= 0 {
         let need = if colon { p.colon_spacing } else { 1 }
@@ -495,15 +615,35 @@ pub fn control_signature(f: File, i: i64, p: Props, mut r: Report) -> i64 {
         if got != "$need" {
             let s = if need == 1 { "" } else { "s" }
             r.fix(f, close, "SpaceAfterCloseParenthesis", "Expected $need space$s after closing parenthesis; found $got")
+            if close == open - 1 { r.after(close, blanks(need)) } else {
+                r.begin()
+                if trim_both(space).len == 0 {
+                    r.after(close, blanks(need))
+                    if got != "0" { r.clear(close + 1, open) }
+                } else {
+                    r.after(close, "${blanks(need)}${f.string(open)}")
+                    r.put(open, "")
+                    let next = f.next_not(S_SPACE, open + 1, f.n)
+                    if f.line(open) != f.line(close) && f.line(next) != f.line(open) { r.clear(open + 1, next) }
+                }
+                r.end()
+            }
         }
     }
     if open >= 0 {
-        if f.line(f.first_content(open)) == f.line(open) { r.fix(f, open, "NewlineAfterOpenBrace", "Newline required after opening brace") }
+        if f.line(f.first_content(open)) == f.line(open) {
+            r.fix(f, open, "NewlineAfterOpenBrace", "Newline required after opening brace")
+            r.begin()
+            for x in (open + 1)..f.first_content(open) { if !f.is_blank(x) { break }; r.put(x, "") }
+            r.after(open, f.eol.text())
+            r.end()
+        }
     } else if k == T_WHILE && close >= 0 {
         let next = f.code_from(close + 1)
         if next >= 0 && f.k(next) == T_SEMICOLON && f.k(close + 1) == T_WHITESPACE {
             let space = if holds(f.text(close + 1), '\n') { "newline" } else { "${f.length(close + 1)}" }
             r.fix(f, close, "SpaceBeforeSemicolon", "Expected 0 spaces before semicolon; $space found")
+            r.put(close + 1, "")
         }
     }
     let brace = f.code_before(i - 1)
@@ -515,7 +655,9 @@ pub fn control_signature(f: File, i: i64, p: Props, mut r: Report) -> i64 {
     let after = if f.k(brace + 1) != T_WHITESPACE { "0" } else if f.line(brace) != f.line(i) { "newline" }
         else if f.is(brace + 1, " ") { "1" } else { "${f.length(brace + 1)}" }
     if after != "1" {
-        r.error_if(f, brace, f.next_in(S_COMMENT_TOKENS, brace + 1, i) < 0, "SpaceAfterCloseBrace", "Expected 1 space after closing brace; $after found")
+        let fixable = f.next_in(S_COMMENT_TOKENS, brace + 1, i) < 0
+        r.error_if(f, brace, fixable, "SpaceAfterCloseBrace", "Expected 1 space after closing brace; $after found")
+        if fixable { if after == "0" { r.after(brace, " ") } else { r.put(brace + 1, " ") } }
     }
     ON
 }
@@ -530,9 +672,11 @@ pub fn control_structure_spacing(f: File, i: i64, mut r: Report) -> i64 {
         if f.k(left + 1) == T_WHITESPACE {
             let found = if f.length(left + 1) == 0 { "newline" } else { "${f.length(left + 1)}" }
             r.fix(f, left + 1, "SpacingAfterOpenBrace", "Expected 0 spaces after opening bracket; $found found")
+            r.put(left + 1, "")
         }
         if f.line(left) == f.line(right) && f.k(right - 1) == T_WHITESPACE {
             r.fix(f, right - 1, "SpaceBeforeCloseBrace", "Expected 0 spaces before closing bracket; ${f.length(right - 1)} found")
+            r.put(right - 1, "")
         }
     }
     let close = f.scope_closer(i)
@@ -541,6 +685,10 @@ pub fn control_structure_spacing(f: File, i: i64, mut r: Report) -> i64 {
     let first = f.first_content(open)
     if !f.is_in(first, S_OWN_SPACING) && f.line(first) >= f.line(open) + 2 {
         r.fix(f, open, "SpacingAfterOpen", "Blank line found at start of control structure")
+        let x = open + 1
+        r.begin()
+        while f.line(x) != f.line(first) { if f.line(x) != f.line(open) { r.put(x, "") }; x += 1 }
+        r.end()
     }
     if first != close {
         let last = f.prev_not(S_SPACE, close - 1, 0)
@@ -553,6 +701,7 @@ pub fn control_structure_spacing(f: File, i: i64, mut r: Report) -> i64 {
                 x -= 1
             }
             r.fix(f, at, "SpacingBeforeClose", "Blank line found at end of control structure")
+            f.close_lines(last, close, mut r)
         }
     }
     if k == T_MATCH {
@@ -570,9 +719,19 @@ pub fn control_structure_spacing(f: File, i: i64, mut r: Report) -> i64 {
     if owner >= 0 && owner != after && f.scope_opener(after) >= 0 && f.scope_opener(after) != after {
         if f.k(owner) == T_FUNCTION { return ON }
         if f.k(owner) == T_CLOSURE && (f.within(i, S_FUNCTIONS) || f.nested(i)) { return ON }
-        if f.line(after) != f.line(close) + 1 { r.fix(f, close, "LineAfterClose", "Blank line found after control structure") }
+        if f.line(after) != f.line(close) + 1 {
+            r.fix(f, close, "LineAfterClose", "Blank line found after control structure")
+            let x = close + 1
+            r.begin()
+            while f.line(x) != f.line(after) { r.put(x, ""); x += 1 }
+            r.after(close, f.eol.text())
+            r.end()
+        }
     } else if a != T_ELSE && a != T_ELSEIF && a != T_CATCH && a != T_FINALLY && f.line(after) == f.line(close) + 1 {
         r.fix(f, close, "NoLineAfterClose", "No blank line found after control structure")
+        let next = f.next_not(S_SPACE, close + 1, f.n)
+        let comment = (f.k(next) == T_COMMENT || f.is_in(next, S_PHPCS_COMMENT_TOKENS)) && f.line(next) == f.line(close)
+        r.after(if comment { next } else { close }, f.eol.text())
     }
     ON
 }
@@ -596,11 +755,14 @@ pub fn scope_closing_brace(f: File, i: i64, mut r: Report) -> i64 {
     while f.column(x) > 1 { x -= 1 }
     if f.line(last) == f.line(close) || (f.k(x) == T_INLINE_HTML && !f.is_blank(x)) {
         r.fix(f, close, "ContentBefore", "Closing brace must be on a line by itself")
+        r.before(if f.line(last) == f.line(close) { close } else { x + 1 }, f.eol.text())
         return ON
     }
     let found = f.column(f.first_on_line(S_SPACE_HTML, close, true))
     if f.k(i) != T_DEFAULT && f.k(i) != T_CASE && found != want {
         r.fix(f, close, "Indent", "Closing brace indented incorrectly; expected ${want - 1} spaces, found ${found - 1}")
+        let start = f.first_on_line(S_SPACE_HTML, close, true)
+        if want > found { r.before(start, blanks(want - found)) } else { r.cut(start - 1, found - want) }
     }
     ON
 }
@@ -617,14 +779,22 @@ pub fn foreach_declaration(f: File, i: i64, p: Props, mut r: Report) -> i64 {
         return ON
     }
     let first = if f.k(open + 1) == T_WHITESPACE { f.length(open + 1) } else { 0 }
-    if p.foreach_after_open == 0 && f.k(open + 1) == T_WHITESPACE { r.fix(f, i, "SpaceAfterOpen", "Space found after opening bracket of FOREACH loop") }
+    if p.foreach_after_open == 0 && f.k(open + 1) == T_WHITESPACE {
+        r.fix(f, i, "SpaceAfterOpen", "Space found after opening bracket of FOREACH loop")
+        r.put(open + 1, "")
+    }
     else if p.foreach_after_open > 0 && first != p.foreach_after_open {
         r.fix(f, i, "SpaceAfterOpen", "Expected ${p.foreach_after_open} spaces after opening bracket; $first found")
+        if first == 0 { r.after(open, blanks(p.foreach_after_open)) } else { r.put(open + 1, blanks(p.foreach_after_open)) }
     }
     let last = if f.k(close - 1) == T_WHITESPACE { f.length(close - 1) } else { 0 }
-    if p.foreach_before_close == 0 && f.k(close - 1) == T_WHITESPACE { r.fix(f, i, "SpaceBeforeClose", "Space found before closing bracket of FOREACH loop") }
+    if p.foreach_before_close == 0 && f.k(close - 1) == T_WHITESPACE {
+        r.fix(f, i, "SpaceBeforeClose", "Space found before closing bracket of FOREACH loop")
+        r.put(close - 1, "")
+    }
     else if p.foreach_before_close > 0 && last != p.foreach_before_close {
         r.fix(f, i, "SpaceBeforeClose", "Expected ${p.foreach_before_close} spaces before closing bracket; $last found")
+        if last == 0 { r.before(close, blanks(p.foreach_before_close)) } else { r.put(close - 1, blanks(p.foreach_before_close)) }
     }
     let as_ = f.next_kind(T_AS, open, f.n)
     if as_ < 0 {
@@ -633,6 +803,7 @@ pub fn foreach_declaration(f: File, i: i64, p: Props, mut r: Report) -> i64 {
     }
     if has_upper(f.text(as_)) {
         r.fix(f, as_, "AsNotLower", "AS keyword must be lowercase; expected \"${lower_text(f.text(as_))}\" but found \"${f.string(as_)}\"")
+        r.put(as_, lower_text(f.text(as_)))
     }
     let arrow = f.next_kind(T_DOUBLE_ARROW, as_, close)
     if arrow >= 0 { one_space_around(f, i, arrow, "=>", "Arrow", mut r) }
@@ -645,8 +816,13 @@ priv fn one_space_around(f: File, i: i64, at: i64, word: str, name: str, mut r: 
         let x = if before { at - 1 } else { at + 1 }
         let side = if before { "before" } else { "after" }
         let where_ = if before { "Before" } else { "After" }
-        if f.k(x) != T_WHITESPACE { r.fix(f, i, "NoSpace$where_$name", "Expected 1 space $side \"$word\"; 0 found") }
-        else if f.length(x) != 1 { r.fix(f, i, "Spacing$where_$name", "Expected 1 space $side \"$word\"; ${f.length(x)} found") }
+        if f.k(x) != T_WHITESPACE {
+            r.fix(f, i, "NoSpace$where_$name", "Expected 1 space $side \"$word\"; 0 found")
+            if before { r.before(at, " ") } else { r.after(at, " ") }
+        } else if f.length(x) != 1 {
+            r.fix(f, i, "Spacing$where_$name", "Expected 1 space $side \"$word\"; ${f.length(x)} found")
+            r.put(x, " ")
+        }
     }
 }
 
@@ -667,21 +843,44 @@ pub fn for_declaration(f: File, i: i64, p: Props, mut r: Report) -> i64 {
     let close = f.paren_closer(open)
     let first = f.next_not(S_SPACE, open + 1, close)
     if p.for_after_open == 0 && f.k(open + 1) == T_WHITESPACE {
-        if !p.for_ignore_newlines || f.line(first) == f.line(open) { r.fix(f, open, "SpacingAfterOpen", "Whitespace found after opening bracket of FOR loop") }
+        if !p.for_ignore_newlines || f.line(first) == f.line(open) {
+            r.fix(f, open, "SpacingAfterOpen", "Whitespace found after opening bracket of FOR loop")
+            f.space_out(open, "", mut r)
+        }
     } else if p.for_after_open > 0 {
         let found = if f.line(open) != f.line(first) { NEWLINE } else if f.k(open + 1) == T_WHITESPACE { f.length(open + 1) } else { 0 }
         if found != p.for_after_open && (!p.for_ignore_newlines || found != NEWLINE) {
             r.fix(f, open, "SpacingAfterOpen", "Expected ${p.for_after_open} spaces after opening bracket; ${gap(found)} found")
+            if found == 0 { r.after(open, blanks(p.for_after_open)) } else {
+                r.begin()
+                r.put(open + 1, blanks(p.for_after_open))
+                r.clear(open + 2, first)
+                r.end()
+            }
         }
     }
     let last = f.prev_not(S_SPACE, close - 1, open)
     let fixable = !(f.line(last) != f.line(close) && f.blank(last))
     if p.for_before_close == 0 && f.k(close - 1) == T_WHITESPACE && (!p.for_ignore_newlines || f.line(last) == f.line(close)) {
         r.error_if(f, close, fixable, "SpacingBeforeClose", "Whitespace found before closing bracket of FOR loop")
+        if fixable {
+            r.begin()
+            let x = close - 1
+            while x > open && f.k(x) == T_WHITESPACE { r.put(x, ""); x -= 1 }
+            r.end()
+        }
     } else if p.for_before_close > 0 {
         let found = if f.line(close) != f.line(last) { NEWLINE } else if f.k(close - 1) == T_WHITESPACE { f.length(close - 1) } else { 0 }
         if found != p.for_before_close && (!p.for_ignore_newlines || found != NEWLINE) {
             r.error_if(f, close, fixable, "SpacingBeforeClose", "Expected ${p.for_before_close} spaces before closing bracket; ${gap(found)} found")
+            if fixable {
+                if found == 0 { r.before(close, blanks(p.for_before_close)) } else {
+                    r.begin()
+                    r.put(close - 1, blanks(p.for_before_close))
+                    r.clear(last + 1, close - 1)
+                    r.end()
+                }
+            }
         }
     }
     let depth = f.depth(open)
@@ -696,15 +895,25 @@ pub fn for_declaration(f: File, i: i64, p: Props, mut r: Report) -> i64 {
         let code = if count == 1 { "First" } else { "Second" }
         if (count != 1 || f.prev_not(S_SPACE, x - 1, open) != open) && f.k(x - 1) == T_WHITESPACE {
             r.fix(f, x, "SpacingBefore$code", "Whitespace found before $nth semicolon of FOR loop")
+            r.begin()
+            r.clear(f.prev_not(S_SPACE, x - 1, open) + 1, x)
+            r.end()
         }
         let next = f.next_not(S_SPACE, x + 1, close + 1)
         if count == 2 && next == close { continue }
         if f.k(x + 1) != T_WHITESPACE {
-            if f.k(x + 1) != T_SEMICOLON { r.fix(f, x, "NoSpaceAfter$code", "Expected 1 space after $nth semicolon of FOR loop; 0 found") }
+            if f.k(x + 1) != T_SEMICOLON {
+                r.fix(f, x, "NoSpaceAfter$code", "Expected 1 space after $nth semicolon of FOR loop; 0 found")
+                r.after(x, " ")
+            }
         } else if f.k(next) != T_SEMICOLON {
             let found = if f.line(x) != f.line(next) { NEWLINE } else { f.length(x + 1) }
             if found != 1 && (!p.for_ignore_newlines || found != NEWLINE) {
                 r.fix(f, x, "SpacingAfter$code", "Expected 1 space after $nth semicolon of FOR loop; ${gap(found)} found")
+                r.begin()
+                r.put(x + 1, " ")
+                r.clear(x + 2, next)
+                r.end()
             }
         }
     }
@@ -717,5 +926,6 @@ pub fn cast_spacing(f: File, i: i64, mut r: Report) -> i64 {
     let want = std.bytes.Bytes.new()
     for c in t { if c != ' ' && c != '\t' { want.push_byte(c) } }
     r.fix(f, i, "ContainsWhiteSpace", "Cast statements must not contain whitespace; expected \"${text_of(want.view_of())}\" but found \"${text_of(t)}\"")
+    r.put(i, want)
     ON
 }

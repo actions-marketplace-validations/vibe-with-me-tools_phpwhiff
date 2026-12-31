@@ -7,7 +7,7 @@ inputs:
     description: What to pass to phpwhiff, for example `--standard=WordPress src`. Without it, phpcs.xml decides.
     default: ""
   version:
-    description: A version such as 0.2.0, or latest
+    description: A version such as 0.3.0, or latest
     default: latest
 runs:
   using: composite

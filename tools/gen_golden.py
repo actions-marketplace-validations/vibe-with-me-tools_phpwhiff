@@ -1,4 +1,4 @@
-"""Write golden_tests.blood: small PHP files and what PHP_CodeSniffer says about them.
+"""Write golden_tests.blood: small PHP files, what PHP_CodeSniffer says about them, and what phpcbf makes of them.
 
     python3 -I tools/gen_golden.py PHPCS_DIR tests > src/golden_tests.blood
 
@@ -21,7 +21,7 @@ def lit(s):
     return out + '"'
 
 
-print('/// Small files, and what PHP_CodeSniffer says about them. Written by tools/gen_golden.py from the folder `tests`.')
+print('/// Small files, what PHP_CodeSniffer says about them and what phpcbf makes of them. Written by tools/gen_golden.py from the folder `tests`.')
 print('''namespace whiff
 
 priv fn found_in(src: str, standard: str) -> Vec<str> needs { std.sys.Fs } fails { Trouble } {
@@ -37,6 +37,17 @@ priv fn found_in(src: str, standard: str) -> Vec<str> needs { std.sys.Fs } fails
         out.push("${m.line}:${m.column} $level ${if m.fixable { "x" } else { "-" }} ${m.source} ${m.text}")
     }
     out
+}
+
+/// The code as `--fix` leaves it, and how many problems remain.
+priv fn fixed_from(src: str, standard: str) -> (str, u64) needs { std.sys.Fs } fails { Trouble } {
+    let o = Options { fix: true }
+    let rules = Rules.new()
+    let names = rules.standard(standard, mut o)?
+    rules.finish(names, o)?
+    let text = text_of(fix_source("/code.php", bytes_of(src).to_vec(), rules, o).text)
+    let left = found_in(text, standard)?.len()
+    (text, left)
 }
 ''')
 # The name of a file counts for some rules, so both programs see the same one.
@@ -54,4 +65,14 @@ for std, place, name in jobs:
     print(f'    let found = provide {{ std.sys.Fs.Empty }} {{ found_in({lit(open(path, newline="").read())}, "{std}")? }}')
     print('    let want: Vec<str> = [\n' + ''.join(f'        {lit(x)},\n' for x in lines) + '    ]')
     print('    assert std.text.join(found, "\\n") == std.text.join(want, "\\n")')
+    print('}\n')
+    before = open(path, newline='').read()
+    subprocess.run(['php', phpcs + '/bin/phpcbf', '--standard=' + std, path], capture_output=True, stdin=subprocess.DEVNULL)
+    after = open(path, newline='').read()
+    raw = subprocess.run(['php', phpcs + '/bin/phpcs', '--standard=' + std, '--report=json', path], capture_output=True, stdin=subprocess.DEVNULL).stdout
+    totals = json.loads(raw)['totals']
+    print(f'test "{std} --fix {name}" {{')
+    print(f'    let (text, left) = provide {{ std.sys.Fs.Empty }} {{ fixed_from({lit(before)}, "{std}")? }}')
+    print(f'    assert text == {lit(after)}')
+    print(f"    assert left == {totals['errors'] + totals['warnings']}")
     print('}\n')

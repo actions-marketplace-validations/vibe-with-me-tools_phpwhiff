@@ -6,15 +6,30 @@ pub fn backtick(f: File, i: i64, mut r: Report) -> i64 { r.error(f, i, "Found", 
 pub fn goto_statement(f: File, i: i64, mut r: Report) -> i64 { r.warn(f, i, "Found", "Use of the GOTO language construct is discouraged"); ON }
 
 pub fn including_file(f: File, i: i64, mut r: Report) -> i64 {
-    if f.k(f.code_from(i + 1)) == T_OPEN_PARENTHESIS {
+    let open = f.code_from(i + 1)
+    if f.k(open) == T_OPEN_PARENTHESIS {
         r.fix(f, i, "BracketsNotRequired", "\"${f.string(i)}\" is a statement not a function; no parentheses are required")
+        r.begin()
+        r.put(f.paren_closer(open), "")
+        r.put(open, if f.k(open - 1) != T_WHITESPACE { " " } else { "" })
+        r.end()
     }
     let k = f.k(i)
     if f.cond(i) >= 0 || f.in_owned_paren(i) || f.is_in(f.code_before(i - 1), S_ASSIGNMENT_TOKENS) {
-        if k == T_REQUIRE_ONCE { r.fix(f, i, "UseIncludeOnce", "File is being conditionally included; use \"include_once\" instead") }
-        else if k == T_REQUIRE { r.fix(f, i, "UseInclude", "File is being conditionally included; use \"include\" instead") }
-    } else if k == T_INCLUDE_ONCE { r.fix(f, i, "UseRequireOnce", "File is being unconditionally included; use \"require_once\" instead") }
-    else if k == T_INCLUDE { r.fix(f, i, "UseRequire", "File is being unconditionally included; use \"require\" instead") }
+        if k == T_REQUIRE_ONCE {
+            r.fix(f, i, "UseIncludeOnce", "File is being conditionally included; use \"include_once\" instead")
+            r.put(i, "include_once")
+        } else if k == T_REQUIRE {
+            r.fix(f, i, "UseInclude", "File is being conditionally included; use \"include\" instead")
+            r.put(i, "include")
+        }
+    } else if k == T_INCLUDE_ONCE {
+        r.fix(f, i, "UseRequireOnce", "File is being unconditionally included; use \"require_once\" instead")
+        r.put(i, "require_once")
+    } else if k == T_INCLUDE {
+        r.fix(f, i, "UseRequire", "File is being unconditionally included; use \"require\" instead")
+        r.put(i, "require")
+    }
     ON
 }
 
@@ -86,6 +101,7 @@ pub fn self_member(f: File, i: i64, mut r: Report) -> i64 {
     if f.k(called) == T_SELF {
         if !f.is(called, "self") {
             r.fix(f, called, "IncorrectCase", "Must use \"self::\" for local static member reference; found \"${f.string(called)}::\"")
+            r.put(called, "self")
             return ON
         }
     } else if f.k(called) == T_STRING {
@@ -98,9 +114,30 @@ pub fn self_member(f: File, i: i64, mut r: Report) -> i64 {
             let space = f.namespace_before(class)
             if space != "\\" { own = "$space\\$own" }
         }
-        if own == used { r.fix(f, called, "NotUsed", "Must use \"self::\" for local static member reference") }
+        if own == used {
+            r.fix(f, called, "NotUsed", "Must use \"self::\" for local static member reference")
+            r.begin()
+            let x = i - 1
+            while f.is_in(x, S_QUALIFIED) {
+                if !f.blank(x) { r.put(x, "") }
+                x -= 1
+            }
+            r.put(i, "self::")
+            r.end()
+            if r.counts(f) { return ON }
+        }
     }
-    if f.k(i - 1) == T_WHITESPACE { r.fix(f, i - 1, "SpaceBefore", "Expected 0 spaces before double colon; ${f.length(i - 1)} found") }
-    if f.k(i + 1) == T_WHITESPACE { r.fix(f, i - 1, "SpaceAfter", "Expected 0 spaces after double colon; ${f.length(i + 1)} found") }
+    if f.k(i - 1) == T_WHITESPACE {
+        r.fix(f, i - 1, "SpaceBefore", "Expected 0 spaces before double colon; ${f.length(i - 1)} found")
+        r.begin()
+        r.clear(f.prev_not(S_SPACE, i - 1, 0) + 1, i)
+        r.end()
+    }
+    if f.k(i + 1) == T_WHITESPACE {
+        r.fix(f, i - 1, "SpaceAfter", "Expected 0 spaces after double colon; ${f.length(i + 1)} found")
+        r.begin()
+        f.clear_space(i + 1, mut r)
+        r.end()
+    }
     ON
 }

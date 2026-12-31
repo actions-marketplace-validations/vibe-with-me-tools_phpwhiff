@@ -55,14 +55,23 @@ pub fn Pattern.of(text: str, relative: bool) -> Pattern fails { Trouble } {
 
 pub fn Pattern.matches(p: Pattern, path: str) -> bool { p.regex.is_match(path) }
 
-/// Whether an element is only for phpcbf, which this program doesn't replace.
-priv fn Element.applies(e: Element) -> bool {
-    if e.attr("phpcs-only") is .Some(v) { return v == "true" }
-    !(e.attr("phpcbf-only") is .Some(_))
+/// Whether an element is for this run: some are only for checking (`phpcs-only`), others only for fixing.
+priv fn Element.applies(e: Element, fix: bool) -> bool {
+    let check_only = e.attr("phpcs-only")
+    let fix_only = e.attr("phpcbf-only")
+    if check_only is .None && fix_only is .None { return true }
+    let only = if fix { fix_only } else { check_only }
+    (only ?? "") == "true"
+}
+
+/// Takes out what isn't for this run.
+priv fn Element.prune(mut e: Element, fix: bool) {
+    e.children.retain { c => c.applies(fix) }
+    for i in 0..e.children.len() { e.children[i].prune(fix) }
 }
 
 priv fn Element.child(e: Element, name: str) -> Option<str> {
-    for c in e.children { if c.name == name && c.applies() { return .Some(c.text.trim().clone()) } }
+    for c in e.children { if c.name == name { return .Some(c.text.trim().clone()) } }
     .None
 }
 
@@ -161,16 +170,17 @@ priv fn Rules.read_file(mut r: Rules, path: str, mut o: Options) -> Vec<str> nee
 /// Reads one ruleset and answers the rules it switches on, in order.
 priv fn Rules.read(mut r: Rules, text: [u8], from: str, dir: str, mut o: Options) -> Vec<str> needs { std.sys.Fs } fails { Trouble } {
     let root = try { read_xml(text)? } catch { BadXml { line, what } => fail Trouble { text: "Ruleset $from is not valid: line $line, $what" } }
+    root.prune(o.fix)
     let own = if dir == "" { shipped("$from.") } else { Rules.rules_in(dir, "") }
     let included = own.clone()
     let listed: Vec<str> = []
     let excluded: Vec<str> = []
     if r.name == "" { r.name = root.attr("name") ?? from }
     for e in root.children {
-        if e.name == "config" && e.applies() { o.config(e.attr("name") ?? "", e.attr("value") ?? "", dir) }
+        if e.name == "config" { o.config(e.attr("name") ?? "", e.attr("value") ?? "", dir) }
     }
     for e in root.children {
-        if e.name != "rule" || !e.applies() { continue }
+        if e.name != "rule" { continue }
         let ref = e.attr("ref") ?? ""
         if ref == "" { continue }
         let all = r.expand(ref, dir, mut o)?
@@ -186,7 +196,7 @@ priv fn Rules.read(mut r: Rules, text: [u8], from: str, dir: str, mut o: Options
             }
         }
         for x in e.children {
-            if x.name != "exclude" || !x.applies() { continue }
+            if x.name != "exclude" { continue }
             let name = x.attr("name") ?? ""
             if name == "" { continue }
             if dots(name) == 3 { r.set_severity(name, 0) } else {
@@ -197,18 +207,18 @@ priv fn Rules.read(mut r: Rules, text: [u8], from: str, dir: str, mut o: Options
     }
     let args: Vec<str> = []
     for e in root.children {
-        if e.name != "arg" || !e.applies() { continue }
+        if e.name != "arg" { continue }
         let value = e.attr("value")
         if e.attr("name") is .Some(name) {
             if value is .Some(v) { args.push("--$name=$v") } else { args.push("--$name") }
         } else if value is .Some(v) { args.push("-$v") }
     }
     if o.files.len() == 0 {
-        for e in root.children { if e.name == "file" && e.applies() { args.push(join_path(if dir == "" { "." } else { dir }, e.text.trim().clone())) } }
+        for e in root.children { if e.name == "file" { args.push(join_path(if dir == "" { "." } else { dir }, e.text.trim().clone())) } }
     }
     o.take(args, true, dir)?
     for e in root.children {
-        if e.name == "exclude-pattern" && e.applies() { r.ignore.push(Pattern.of(e.text.trim().clone(), (e.attr("type") ?? "") == "relative")?) }
+        if e.name == "exclude-pattern" { r.ignore.push(Pattern.of(e.text.trim().clone(), (e.attr("type") ?? "") == "relative")?) }
     }
     included.retain { s => !excluded.contains(s) }
     included
@@ -269,17 +279,16 @@ priv fn Rules.apply_rule(mut r: Rules, e: Element, ref: str, fresh: Vec<str>) fa
             r.changes[i].message = v
         }
         for x in e.children {
-            if !x.applies() { continue }
             if x.name == "properties" {
                 for p in x.children {
-                    if p.name != "property" || !p.applies() { continue }
+                    if p.name != "property" { continue }
                     let items: Vec<str> = []
                     let list = (p.attr("type") ?? "") == "array"
                     let name = p.attr("name") ?? ""
                     if list && (p.attr("extend") ?? "") == "true" {
                         for q in r.properties { if q.code == code && q.name == name { items = q.items.clone() } }
                     }
-                    for item in p.children { if item.name == "element" && item.applies() { items.push(if item.attr("key") is .Some(k) { "$k=${item.attr("value") ?? ""}" } else { item.attr("value") ?? "" }) } }
+                    for item in p.children { if item.name == "element" { items.push(if item.attr("key") is .Some(k) { "$k=${item.attr("value") ?? ""}" } else { item.attr("value") ?? "" }) } }
                     let value = p.attr("value") ?? ""
                     if list && value != "" { for v in value.split(",") { items.push(v.trim().clone()) } }
                     r.properties.push(Property { code: code.clone(), name, value, items, own: code == ref })

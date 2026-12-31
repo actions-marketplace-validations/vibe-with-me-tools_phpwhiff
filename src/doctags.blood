@@ -77,6 +77,12 @@ priv fn type_end(b: [u8], underscore: bool) -> u64 {
 
 priv fn is_label_byte(c: u8) -> bool { std.text.is_ascii_alpha(c) || (c >= '0' && c <= '9') }
 
+/// What follows the type in a tag's text, if a space sets it apart.
+priv fn rest_of_tag(b: [u8], kind: str) -> str {
+    let n = kind.len()
+    if n < b.len && b[n] == ' ' { text_of(b[n..b.len]) } else { "" }
+}
+
 priv fn suggested_types(s: str) -> str {
     let out: Vec<str> = []
     for t in s.split("|") {
@@ -115,6 +121,11 @@ pub fn function_comment(f: File, i: i64, p: Props, mut r: Report) -> i64 {
             if f.attribute_closer(x) >= 0 { x = f.attribute_closer(x) + 1; continue }
             if f.column(x) == 1 && f.k(x) == T_WHITESPACE && f.line(x) != f.line(x + 1) && !f.is_in(x - 1, S_PHPCS_COMMENT_TOKENS) {
                 r.fix(f, x, "SpacingAfter", "There must be no blank lines between the function comment and the declaration")
+                let y = x
+                let after = f.next_not(S_SPACE, x + 1, f.n)
+                r.begin()
+                while y < after && f.line(y) != f.line(after) { r.put(y, ""); y += 1 }
+                r.end()
                 x = f.next_not(S_SPACE, x + 1, f.n)
             }
             x += 1
@@ -174,7 +185,10 @@ priv fn File.check_return(f: File, i: i64, start: i64, tags: Vec<i64>, p: Props,
     if text == "" || text == "0" { return r.error(f, tag, "MissingReturnType", "Return type missing for @return tag in function comment") }
     let kind = text_of(bytes_of(text)[0..type_end(text, true)])
     let better = suggested_types(kind)
-    if kind != better { r.fix(f, tag, "InvalidReturn", "Expected \"$better\" but found \"$kind\" for function return type") }
+    if kind != better {
+        r.fix(f, tag, "InvalidReturn", "Expected \"$better\" but found \"$kind\" for function return type")
+        r.put(tag + 2, "$better${rest_of_tag(bytes_of(text), kind)}")
+    }
     let end = f.scope_closer(i)
     if end < 0 { return }
     if kind == "void" {
@@ -227,6 +241,18 @@ struct ParamTag {
     name: str = ""
     name_space: i64 = 0
     comment: str = ""
+    /// The comment on the line of the tag, and the lines after it with how far they are indented.
+    line: str = ""
+    more: Vec<(i64, i64)> = []
+}
+
+/// Writes the line of a `@param` tag anew. Its other lines move to the left by `change`.
+priv fn ParamTag.rewrite(t: ParamTag, kind: str, kind_space: i64, name_space: i64, change: i64, mut r: Report) {
+    if !r.fixing { return }
+    r.begin()
+    r.put(t.tag + 2, "$kind${blanks(kind_space)}${t.name}${blanks(name_space)}${t.line}")
+    for (line, indent) in t.more { if indent > 0 && indent > change { r.put(line - 1, blanks(indent - change)) } }
+    r.end()
 }
 
 priv fn File.param_tag(f: File, tag: i64, end: i64, mut r: Report) -> ParamTag {
@@ -259,9 +285,13 @@ priv fn File.param_tag(f: File, tag: i64, end: i64, mut r: Report) -> ParamTag {
     let z = y
     while z < b.len && is_blank_byte(b[z]) { z += 1 }
     out.name_space = (z - y).to_i64()
-    let all = bytes_with(text_of(b[z..b.len]))
+    out.line = text_of(b[z..b.len])
+    let all = bytes_with(out.line)
     for t in (tag + 3)..std.num.max(end, tag + 3) {
-        if f.k(t) == T_DOC_COMMENT_STRING { all.push_byte(' '); all.push_bytes(f.text(t)) }
+        if f.k(t) != T_DOC_COMMENT_STRING { continue }
+        all.push_byte(' ')
+        all.push_bytes(f.text(t))
+        out.more.push((t, if f.k(t - 1) == T_DOC_COMMENT_WHITESPACE { f.length(t - 1) } else { 0 }))
     }
     out.comment = text_of(all.view_of())
     out
@@ -317,10 +347,16 @@ priv fn File.check_params(f: File, i: i64, start: i64, tags: Vec<i64>, mut r: Re
             } else if want == "" && hint != "" { r.error(f, i, "InvalidTypeHint", "Unknown type hint \"$hint\" found for ${t.name}") }
         }
         let all = std.text.join(better, "|")
-        if t.kind != all { r.fix(f, t.tag, "IncorrectParamVarName", "Expected \"$all\" but found \"${t.kind}\" for parameter type") }
+        if t.kind != all {
+            r.fix(f, t.tag, "IncorrectParamVarName", "Expected \"$all\" but found \"${t.kind}\" for parameter type")
+            t.rewrite(all, t.kind_space, t.name_space, t.kind.len().to_i64() - all.len().to_i64(), mut r)
+        }
         if t.name == "" { continue }
         let kind_gap = widest_kind - t.kind.len().to_i64() + 1
-        if t.kind_space != kind_gap { r.fix(f, t.tag, "SpacingAfterParamType", "Expected $kind_gap spaces after parameter type; ${t.kind_space} found") }
+        if t.kind_space != kind_gap {
+            r.fix(f, t.tag, "SpacingAfterParamType", "Expected $kind_gap spaces after parameter type; ${t.kind_space} found")
+            t.rewrite(t.kind, kind_gap, t.name_space, t.kind_space - kind_gap, mut r)
+        }
         let name = t.name.clone()
         if n < real.len() {
             if name.starts_with("&") {
@@ -335,7 +371,10 @@ priv fn File.check_params(f: File, i: i64, start: i64, tags: Vec<i64>, mut r: Re
         named.push(name)
         if t.comment == "" { continue }
         let name_gap = widest_name - t.name.len().to_i64() + 1
-        if t.name_space != name_gap { r.fix(f, t.tag, "SpacingAfterParamName", "Expected $name_gap spaces after parameter name; ${t.name_space} found") }
+        if t.name_space != name_gap {
+            r.fix(f, t.tag, "SpacingAfterParamName", "Expected $name_gap spaces after parameter name; ${t.name_space} found")
+            t.rewrite(t.kind, t.kind_space, name_gap, t.name_space - name_gap, mut r)
+        }
         let c = bytes_of(t.comment)
         if is_utf8(c) && (starts_small(c) || !starts_with_letter(c)) { r.error(f, t.tag, "ParamCommentNotCapital", "Parameter comment must start with a capital letter") }
         if c[c.len - 1] != '.' { r.error(f, t.tag, "ParamCommentFullStop", "Parameter comment must end with a full stop") }
@@ -445,6 +484,9 @@ pub fn variable_comment(f: File, i: i64, mut r: Report) -> i64 {
     let b = f.text(of + 2)
     let kind = text_of(b[0..type_end(b, false)])
     let better = suggested_types(kind)
-    if kind != better { r.fix(f, of, "IncorrectVarType", "Expected \"$better\" but found \"$kind\" for @var tag in member variable comment") }
+    if kind != better {
+        r.fix(f, of, "IncorrectVarType", "Expected \"$better\" but found \"$kind\" for @var tag in member variable comment")
+        r.put(of + 2, "$better${rest_of_tag(b, kind)}")
+    }
     ON
 }

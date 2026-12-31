@@ -8,13 +8,21 @@ pub fn end_file_newline(f: File, i: i64, mut r: Report) -> i64 {
     let t = f.text(last)
     if t.len == 0 || t[t.len - 1] != '\n' {
         r.fix(f, last, "NoneFound", "Expected 1 newline at end of file; 0 found")
+        r.after(last, f.eol.text())
         return f.n
     }
     let code = last
     let blank = set_of([T_WHITESPACE, T_DOC_COMMENT_WHITESPACE])
     if f.is_in(last, blank) { code = f.prev_not(blank, last - 1, 0) }
     let lines = f.line(last) - f.line(code) + 1
-    if lines > 1 { r.fix(f, code, "TooMany", "Expected 1 blank line at end of file; $lines found") }
+    if lines > 1 {
+        r.fix(f, code, "TooMany", "Expected 1 blank line at end of file; $lines found")
+        r.begin()
+        r.put(code, trim_tail(f.text(code)))
+        r.clear(code + 1, last)
+        r.put(last, f.eol.text())
+        r.end()
+    }
     f.n
 }
 
@@ -22,13 +30,24 @@ pub fn closing_tag(f: File, mut r: Report) -> i64 {
     for i in 0..f.n { if f.k(i) == T_INLINE_HTML && !f.is_blank(i) { return f.n } }
     let last = f.n - 1
     while last > 0 && trim_both(f.text(last)).len == 0 { last -= 1 }
-    if f.k(last) == T_CLOSE_TAG { r.fix(f, last, "NotAllowed", "A closing tag is not permitted at the end of a PHP file") }
+    if f.k(last) == T_CLOSE_TAG {
+        r.fix(f, last, "NotAllowed", "A closing tag is not permitted at the end of a PHP file")
+        r.begin()
+        r.put(last, f.eol.text())
+        let prev = f.code_before(last - 1)
+        if f.k(prev) != T_SEMICOLON && f.k(prev) != T_CLOSE_CURLY_BRACKET && f.k(prev) != T_OPEN_TAG { r.after(prev, ";") }
+        r.end()
+    }
     f.n
 }
 
 pub fn else_if(f: File, i: i64, mut r: Report) -> i64 {
     if f.k(i) == T_ELSE && f.k(f.next_not(S_SPACE, i + 1, f.n)) == T_IF {
         r.warn_fix(f, i, "NotAllowed", "Usage of ELSE IF is discouraged; use ELSEIF instead")
+        r.begin()
+        r.put(i, "elseif")
+        r.clear(i + 1, f.next_not(S_SPACE, i + 1, f.n) + 1)
+        r.end()
     }
     ON
 }
@@ -58,28 +77,46 @@ pub fn switch_declaration(f: File, i: i64, p: Props, mut r: Report) -> i64 {
         let upper = if is_case { "CASE" } else { "DEFAULT" }
         if has_upper(f.text(x)) {
             r.fix(f, x, "${word}NotLower", "$upper keyword must be lowercase; expected \"${lower_text(f.text(x))}\" but found \"${f.string(x)}\"")
+            r.put(x, lower_text(f.text(x)))
         }
-        if is_case && (f.k(x + 1) != T_WHITESPACE || !f.is(x + 1, " ")) { r.fix(f, x, "SpacingAfterCase", "CASE keyword must be followed by a single space") }
+        if is_case && (f.k(x + 1) != T_WHITESPACE || !f.is(x + 1, " ")) {
+            r.fix(f, x, "SpacingAfterCase", "CASE keyword must be followed by a single space")
+            if f.k(x + 1) != T_WHITESPACE { r.after(x, " ") } else { r.put(x + 1, " ") }
+        }
         let open = f.scope_opener(x)
         let close = f.scope_closer(x)
         if open < 0 { return ON }
         if f.k(open) == T_COLON {
-            if f.k(open - 1) == T_WHITESPACE { r.fix(f, x, "SpaceBeforeColon$upper", "There must be no space before the colon in a $upper statement") }
+            if f.k(open - 1) == T_WHITESPACE {
+                r.fix(f, x, "SpaceBeforeColon$upper", "There must be no space before the colon in a $upper statement")
+                r.put(open - 1, "")
+            }
             let next = open + 1
             while next < close {
                 if !f.blank(next) || (f.is_in(next, S_COMMENT_TOKENS) && f.line(next) != f.line(open)) { break }
                 next += 1
             }
-            if f.line(next) != f.line(open) + 1 { r.fix(f, x, "BodyOnNextLine$upper", "The $upper body must start on the line following the statement") }
+            if f.line(next) != f.line(open) + 1 {
+                r.fix(f, x, "BodyOnNextLine$upper", "The $upper body must start on the line following the statement")
+                if f.line(next) == f.line(open) { r.before(next, "${f.eol.text()}${blanks(f.column(i) + 2 * p.switch_indent - 1)}") }
+                else { f.close_lines(open, next, mut r) }
+            }
             if f.scope_condition(close) == x {
                 let prev = f.prev_not(S_SPACE, close - 1, x)
-                if f.line(prev) == f.line(close) { r.fix(f, close, "BreakNotNewLine", "Terminating statement must be on a line by itself") }
+                if f.line(prev) == f.line(close) {
+                    r.fix(f, close, "BreakNotNewLine", "Terminating statement must be on a line by itself")
+                    r.after(prev, f.eol.text())
+                    r.put(close, trim_both(f.text(close)))
+                }
                 else if f.column(x) + p.switch_indent != f.column(close) {
                     r.fix(f, close, "BreakIndent", "Terminating statement must be indented to the same level as the CASE body")
+                    let more = f.column(x) + p.switch_indent - f.column(close)
+                    if more > 0 { r.before(close, blanks(more)) } else { r.cut(close - 1, -more) }
                 }
             }
         } else {
             r.error_if(f, x, f.k(open) == T_SEMICOLON, "WrongOpener$word", "$upper statements must be defined using a colon")
+            if f.k(open) == T_SEMICOLON { r.put(open, ":") }
         }
         if !is_case { continue }
         let code = f.next_not(S_SPACE, open + 1, close)
@@ -169,21 +206,32 @@ priv fn pear_class(f: File, i: i64, mut r: Report) {
     let away = f.line(brace) - f.line(f.prev_not(S_SPACE, brace - 1, i))
     if away == 0 {
         r.fix(f, brace, "OpenBraceNewLine", "Opening brace of a $word must be on the line after the definition")
+        r.begin()
+        if f.k(brace - 1) == T_WHITESPACE { r.put(brace - 1, "") }
+        r.before(brace, f.eol.text())
+        r.end()
         return
     }
     if away > 1 {
         let name = f.string(i)
         r.fix(f, brace, "OpenBraceWrongLine", "Opening brace of a $name must be on the line following the $name declaration; found ${away - 1} line(s)")
+        r.begin()
+        r.clear(f.prev_not(S_SPACE, brace - 1, i) + 1, brace)
+        r.end()
         return
     }
     if !f.is(brace + 1, f.eol.text()) {
         let fixable = f.k(f.next_not(S_SPACE, brace + 1, f.n)) != T_PHPCS_IGNORE
         r.error_if(f, brace, fixable, "OpenBraceNotAlone", "Opening $word brace must be on a line by itself")
+        if fixable { r.after(brace, f.eol.text()) }
     }
     if f.k(brace - 1) == T_WHITESPACE {
         let found = if f.is(brace - 1, f.eol.text()) { 0 } else { f.length(brace - 1) }
         let want = f.column(f.first_on_line(S_SPACE, i, true)) - 1
-        if found != want { r.fix(f, brace, "SpaceBeforeBrace", "Expected $want spaces before opening brace; $found found") }
+        if found != want {
+            r.fix(f, brace, "SpaceBeforeBrace", "Expected $want spaces before opening brace; $found found")
+            if found == 0 { r.before(brace, blanks(want)) } else { r.put(brace - 1, blanks(want)) }
+        }
     }
 }
 
@@ -206,6 +254,13 @@ pub fn class_open(f: File, i: i64, step: i64, mut r: Report) {
             let code = if newline { "NewlineBeforeKeyword" } else { "SpaceBeforeKeyword" }
             let fixable = f.prev_not(S_SPACE, i - 1, 0) == before
             r.error_if(f, i, fixable, code, "Expected 1 space between ${lower_text(f.text(before))} and $word keywords; $found found")
+            if fixable {
+                if found == "0" { r.before(i, " ") } else {
+                    r.begin()
+                    for x in (before + 1)..i { r.put(x, " ") }
+                    r.end()
+                }
+            }
         }
     }
     let indent: i64 = 0
@@ -226,11 +281,17 @@ pub fn class_open(f: File, i: i64, step: i64, mut r: Report) {
     }
     if spaced {
         let found = if f.k(i + 1) != T_WHITESPACE { "0" } else if f.line(i + 2) != f.line(i) { "newline" } else { "${f.length(i + 1)}" }
-        if found != "1" { r.fix(f, i, "SpaceAfterKeyword", "Expected 1 space after $word keyword; $found found") }
+        if found != "1" {
+            r.fix(f, i, "SpaceAfterKeyword", "Expected 1 space after $word keyword; $found found")
+            if found == "0" { r.after(i, " ") } else { r.put(i + 1, " ") }
+        }
     }
     if name >= 0 && f.line(name + 2) == f.line(name) {
         let found = f.text(name + 1).len
-        if found != 1 { r.fix(f, name, "SpaceAfterName", "Expected 1 space after $word name; $found found") }
+        if found != 1 {
+            r.fix(f, name, "SpaceAfterName", "Expected 1 space after $word name; $found found")
+            r.put(name + 1, " ")
+        }
     }
     let anchor = i
     let anchor_name = "name"
@@ -244,8 +305,10 @@ pub fn class_open(f: File, i: i64, step: i64, mut r: Report) {
         if at < 0 { continue }
         if f.line(at) != f.line(anchor) {
             r.fix(f, at, "${capital(list)}Line", "The $list keyword must be on the same line as the $word $anchor_name")
+            f.pull_keyword(anchor, at, mut r)
         } else if f.length(at - 1) != 1 {
             r.fix(f, at, "SpaceBefore${capital(list)}", "Expected 1 space before $list keyword; ${f.length(at - 1)} found")
+            r.put(at - 1, " ")
         }
     }
     let kind = if f.k(i) == T_INTERFACE { T_EXTENDS } else { T_IMPLEMENTS }
@@ -270,35 +333,76 @@ pub fn class_open(f: File, i: i64, step: i64, mut r: Report) {
             if prev == keyword && f.line(c) != f.line(prev) + 1 {
                 if kind == T_EXTENDS { r.fix(f, c, "FirstExtendsInterfaceSameLine", "The first item in a multi-line extends list must be on the line following the extends keyword") }
                 else { r.fix(f, c, "FirstInterfaceSameLine", "The first item in a multi-line implements list must be on the line following the implements keyword") }
+                f.start_line(prev, c, mut r)
             } else if (!f.is_in(prev, S_COMMENT_TOKENS) && f.line(prev) != f.line(c) - 1) || f.line(prev) == f.line(c) {
                 if kind == T_EXTENDS { r.fix(f, c, "ExtendsInterfaceSameLine", "Only one interface may be specified per line in a multi-line extends declaration") }
                 else { r.fix(f, c, "InterfaceSameLine", "Only one interface may be specified per line in a multi-line implements declaration") }
+                f.start_line(prev, c, mut r)
             } else {
                 let space = f.prev_in(S_SPACE, c - 1, list)
                 let found = if f.line(space) != f.line(c) { 0 } else { f.length(space) }
                 let want = indent + step
-                if found != want { r.fix(f, c, "InterfaceWrongIndent", "Expected $want spaces before interface name; $found found") }
+                if found != want {
+                    r.fix(f, c, "InterfaceWrongIndent", "Expected $want spaces before interface name; $found found")
+                    if found == 0 { r.after(space, blanks(want)) } else { r.put(space, blanks(want)) }
+                }
             }
         } else if !f.continues_name(c) {
             let lead = f.k(c - 1) == T_NS_SEPARATOR
             if f.k(c - 1) == T_COMMA || (lead && f.k(c - 2) == T_COMMA) {
                 r.fix(f, comma + 1, "NoSpaceBeforeName", "Expected 1 space before \"${f.string(c)}\"; 0 found")
+                r.before(comma + 1, " ")
             } else {
                 let prev = if lead { c - 2 } else { c - 1 }
                 let last = f.prev_not(S_SPACE, prev, 0)
                 let space = f.join(last + 1, prev - last)
-                if space != " " { r.fix(f, c, "SpaceBeforeName", "Expected 1 space before \"${f.string(c)}\"; ${space.len()} found") }
+                if space != " " {
+                    r.fix(f, c, "SpaceBeforeName", "Expected 1 space before \"${f.string(c)}\"; ${space.len()} found")
+                    if f.k(prev) != T_WHITESPACE { r.after(prev, " ") } else {
+                        r.begin()
+                        r.put(prev, " ")
+                        for x in (last + 1)..prev { r.put(x, " ") }
+                        r.end()
+                    }
+                }
             }
         }
         let after = f.k(c + 1)
         if in_list && after != T_NS_SEPARATOR && after != T_COMMA {
             if next >= 0 && f.k(c + 2) != kind {
                 r.fix(f, c, "SpaceBeforeComma", "Expected 0 spaces between \"${f.string(c)}\" and comma; ${f.length(c + 1)} found")
+                r.put(c + 1, "")
             }
             comma = f.next_kind(T_COMMA, c, f.n)
         } else { comma = c + 1 }
         c = next
     }
+}
+
+/// Brings the keyword at `at` up to the line of `anchor`, and the comments between them to the end of that line.
+priv fn File.pull_keyword(f: File, anchor: i64, at: i64, mut r: Report) {
+    if !r.fixing { return }
+    let comments: Vec<str> = []
+    r.begin()
+    for x in (anchor + 1)..at {
+        if f.k(x) == T_COMMENT { comments.push(text_of(trim_both(f.text(x)))) }
+        if f.k(x) == T_WHITESPACE || f.k(x) == T_COMMENT { r.put(x, " ") }
+    }
+    r.after(anchor, " ")
+    if comments.len() > 0 {
+        let x = at
+        while f.line(x + 1) == f.line(at) { x += 1 }
+        r.before(x, " ${std.text.join(comments, " ")}")
+    }
+    r.end()
+}
+
+/// Lets a new line start between `prev` and the name at `at`.
+priv fn File.start_line(f: File, prev: i64, at: i64, mut r: Report) {
+    r.begin()
+    for x in (prev + 1)..at { if f.k(x) != T_WHITESPACE { break }; r.put(x, "") }
+    r.after(prev, f.eol.text())
+    r.end()
 }
 
 priv const S_AFTER_CLASS: [u64; 4] = both(S_PHPCS_COMMENT_TOKENS, set_of([T_WHITESPACE, T_COMMENT, T_SEMICOLON]))
@@ -308,6 +412,11 @@ pub fn class_close(f: File, i: i64, mut r: Report) {
     let prev = f.prev_not(S_SPACE, brace - 1, 0)
     if prev != f.scope_opener(i) && f.line(prev) != f.line(brace) - 1 {
         r.fix(f, brace, "CloseBraceAfterBody", "The closing brace for the ${f.string(i)} must go on the next line after the body")
+        r.begin()
+        let x = prev + 1
+        while f.line(x) != f.line(brace) { r.put(x, ""); x += 1 }
+        if find_in(f.text(prev), f.eol.text()) is .None { r.after(prev, f.eol.text()) }
+        r.end()
     }
     if f.k(i) != T_ANON_CLASS && f.line(f.next_not(S_AFTER_CLASS, brace + 1, f.n)) == f.line(brace) {
         r.error(f, brace, "CloseBraceSameLine", "Closing ${lower_text(f.text(i))} brace must be on a line by itself")
@@ -361,6 +470,7 @@ pub fn property_declaration(f: File, i: i64, mut r: Report) -> i64 {
         if found != "" {
             let fixable = found == "0" || f.code_from(end + 1) == f.next_not(S_SPACE, end + 1, f.n)
             r.error_if(f, end, fixable, "SpacingAfterType", "There must be 1 space after the property type declaration; $found found")
+            if fixable { f.one_after(end, found, mut r) }
         }
     }
     if !m.visible && !m.set_visible {
@@ -372,14 +482,40 @@ pub fn property_declaration(f: File, i: i64, mut r: Report) -> i64 {
     if m.visible && m.set_visible {
         let reads = f.prev_in(S_READS, i - 1, 0)
         let writes = f.prev_in(S_WRITES, i - 1, 0)
-        if reads > writes { r.fix(f, i, "AvizKeywordOrder", "The \"read\"-visibility must come before the \"write\"-visibility") }
+        if reads > writes {
+            r.fix(f, i, "AvizKeywordOrder", "The \"read\"-visibility must come before the \"write\"-visibility")
+            f.swap_words(reads, writes, true, mut r)
+        }
         first = std.num.min(reads, writes)
     }
-    if m.final_ && f.prev_kind(T_FINAL, i - 1, 0) > first { r.fix(f, i, "FinalAfterVisibility", "The final declaration must come before the visibility declaration") }
-    if m.abstract_ && f.prev_kind(T_ABSTRACT, i - 1, 0) > first { r.fix(f, i, "AbstractAfterVisibility", "The abstract declaration must come before the visibility declaration") }
-    if m.static_ && last > f.prev_kind(T_STATIC, i - 1, 0) { r.fix(f, i, "StaticBeforeVisibility", "The static declaration must come after the visibility declaration") }
-    if m.readonly_ && last > f.prev_kind(T_READONLY, i - 1, 0) { r.fix(f, i, "ReadonlyBeforeVisibility", "The readonly declaration must come after the visibility declaration") }
+    if m.final_ && f.prev_kind(T_FINAL, i - 1, 0) > first {
+        r.fix(f, i, "FinalAfterVisibility", "The final declaration must come before the visibility declaration")
+        f.swap_words(f.prev_kind(T_FINAL, i - 1, 0), first, true, mut r)
+    }
+    if m.abstract_ && f.prev_kind(T_ABSTRACT, i - 1, 0) > first {
+        r.fix(f, i, "AbstractAfterVisibility", "The abstract declaration must come before the visibility declaration")
+        f.swap_words(f.prev_kind(T_ABSTRACT, i - 1, 0), first, true, mut r)
+    }
+    if m.static_ && last > f.prev_kind(T_STATIC, i - 1, 0) {
+        r.fix(f, i, "StaticBeforeVisibility", "The static declaration must come after the visibility declaration")
+        f.swap_words(f.prev_kind(T_STATIC, i - 1, 0), last, false, mut r)
+    }
+    if m.readonly_ && last > f.prev_kind(T_READONLY, i - 1, 0) {
+        r.fix(f, i, "ReadonlyBeforeVisibility", "The readonly declaration must come after the visibility declaration")
+        f.swap_words(f.prev_kind(T_READONLY, i - 1, 0), last, false, mut r)
+    }
     ON
+}
+
+/// Moves the word at `x` before the one at `to`, or behind it.
+pub fn File.swap_words(f: File, x: i64, to: i64, before: bool, mut r: Report) {
+    if !r.fixing { return }
+    r.begin()
+    let y = x + 1
+    while f.k(y) == T_WHITESPACE { r.put(y, ""); y += 1 }
+    r.put(x, "")
+    if before { r.before(to, "${f.string(x)} ") } else { r.after(to, " ${f.string(x)}") }
+    r.end()
 }
 
 pub fn method_declaration(f: File, i: i64, mut r: Report) -> i64 {
@@ -405,9 +541,23 @@ pub fn method_declaration(f: File, i: i64, mut r: Report) -> i64 {
                 _ => { visibility = x },
             }
         }
-        if visibility != 0 && final_ > visibility { r.fix(f, final_, "FinalAfterVisibility", "The final declaration must precede the visibility declaration") }
-        if visibility != 0 && abstract_ > visibility { r.fix(f, abstract_, "AbstractAfterVisibility", "The abstract declaration must precede the visibility declaration") }
-        if static_ != 0 && static_ < visibility { r.fix(f, static_, "StaticBeforeVisibility", "The static declaration must come after the visibility declaration") }
+        r.group()
+        if visibility != 0 && final_ > visibility {
+            r.fix(f, final_, "FinalAfterVisibility", "The final declaration must precede the visibility declaration")
+            r.clear(final_, final_ + 2)
+            r.before(visibility, "final ")
+        }
+        if visibility != 0 && abstract_ > visibility {
+            r.fix(f, abstract_, "AbstractAfterVisibility", "The abstract declaration must precede the visibility declaration")
+            r.clear(abstract_, abstract_ + 2)
+            r.before(visibility, "abstract ")
+        }
+        if static_ != 0 && static_ < visibility {
+            r.fix(f, static_, "StaticBeforeVisibility", "The static declaration must come after the visibility declaration")
+            r.clear(static_, static_ + 2)
+            r.after(visibility, " static")
+        }
+        r.ungroup()
     }
     ON
 }
@@ -418,6 +568,7 @@ pub fn function_closing_brace(f: File, i: i64, mut r: Report) -> i64 {
     let found = f.line(brace) - f.line(f.prev_not(S_SPACE, brace - 1, 0)) - 1
     if found > 0 {
         r.fix(f, brace, "SpacingBeforeClose", "Function closing brace must go on the next line following the body; found $found blank lines before brace")
+        f.close_lines(f.prev_not(S_SPACE, brace - 1, 0), brace, mut r)
     }
     ON
 }
@@ -463,9 +614,19 @@ priv fn call_signature(f: File, i: i64, p: CallStyle, by_arguments: bool, mut r:
     if f.k(open) != T_OPEN_PARENTHESIS || f.paren_closer(open) < 0 { return ON }
     if f.k(f.prev_not(both(S_EMPTY_TOKENS, set_of([T_BITWISE_AND])), i - 1, 0)) == T_FUNCTION { return ON }
     let close = f.paren_closer(open)
-    if i + 1 != open { r.fix(f, i, "SpaceBeforeOpenBracket", "Space before opening parenthesis of function call prohibited") }
+    if i + 1 != open {
+        r.fix(f, i, "SpaceBeforeOpenBracket", "Space before opening parenthesis of function call prohibited")
+        r.begin()
+        r.clear(i + 1, open)
+        r.put(open, "(")
+        r.end()
+    }
     if f.k(f.next_not(S_SPACE, close + 1, f.n)) == T_SEMICOLON && f.blank(close + 1) {
         r.fix(f, close, "SpaceAfterCloseBracket", "Space after closing parenthesis of function call prohibited")
+        r.begin()
+        r.clear(close + 1, f.next_not(S_SPACE, close + 1, f.n))
+        r.put(close, ")")
+        r.end()
     }
     if if by_arguments { f.is_multi_line_call(i, open) } else { f.line(open) != f.line(close) } { multi_line_call(f, i, open, p, mut r) } else { single_line_call(f, i, open, p, mut r) }
     ON
@@ -480,13 +641,20 @@ priv fn single_line_call(f: File, i: i64, open: i64, p: CallStyle, mut r: Report
     let after = if f.k(open + 1) == T_WHITESPACE { f.length(open + 1) } else { 0 }
     if want_open == 0 && f.k(open + 1) == T_WHITESPACE {
         r.fix(f, i, "SpaceAfterOpenBracket", "Space after opening parenthesis of function call prohibited")
+        r.put(open + 1, "")
     } else if want_open > 0 && after != want_open {
         r.fix(f, i, "SpaceAfterOpenBracket", "Expected $want_open spaces after opening parenthesis; $after found")
+        if after == 0 { r.after(open, blanks(want_open)) } else { r.put(open + 1, blanks(want_open)) }
     }
     let prev = f.prev_not(S_SPACE, close - 1, open)
     if f.k(prev) == T_END_HEREDOC || f.k(prev) == T_END_NOWDOC { return }
     let found = if f.line(prev) != f.line(close) { NEWLINE } else if f.k(close - 1) == T_WHITESPACE { f.length(close - 1) } else { 0 }
-    if found != want_close { r.fix(f, close, "SpaceBeforeCloseBracket", "Expected $want_close spaces before closing parenthesis; ${gap(found)} found") }
+    if found != want_close {
+        r.fix(f, close, "SpaceBeforeCloseBracket", "Expected $want_close spaces before closing parenthesis; ${gap(found)} found")
+        if found == 0 { r.before(close, blanks(want_close)) }
+        else if found == NEWLINE { f.pull_up(close, want_close, mut r) }
+        else { r.put(close - 1, blanks(want_close)) }
+    }
 }
 
 priv fn multi_line_call(f: File, i: i64, open: i64, p: CallStyle, mut r: Report) {
@@ -502,19 +670,28 @@ priv fn multi_line_call(f: File, i: i64, open: i64, p: CallStyle, mut r: Report)
         base = if f.k(first) == T_INLINE_HTML || string_part { f.indent(first) } else { f.column(first) - 1 }
     }
     let round = base / p.indent * p.indent
+    // How far the fix moves the statement, and with it the arguments.
+    let moved: i64 = 0
     if base != round {
         r.fix(f, first, "OpeningIndent", "Opening statement of multi-line function call not indented correctly; expected $round spaces but found $base")
+        if r.counts(f) { moved = round - base }
+        if base == 0 { r.before(first, blanks(round)) }
+        else if f.k(first) == T_INLINE_HTML { r.put(first, "${blanks(round)}${text_of(trim_start(f.text(first)))}") }
+        else { r.put(first - 1, blanks(round)) }
     }
     if f.line(f.code_from(open + 1)) == f.line(open) {
         r.fix(f, i, "ContentAfterOpenBracket", "Opening parenthesis of a multi-line function call must be the last content on the line")
+        r.after(open, "${f.eol.text()}${blanks(base + p.indent)}")
     }
     let close = f.paren_closer(open)
     if f.line(f.prev_not(S_SPACE, close - 1, 0)) == f.line(close) {
         r.fix(f, close, "CloseBracketLine", "Closing parenthesis of a multi-line function call must be on a line by itself")
+        r.before(close, "${f.eol.text()}${blanks(base + p.indent)}")
     }
     let x = f.next_not(S_SPACE, open + 1, f.n)
     if f.line(x) > f.line(open) + 1 {
         r.fix(f, x, "FirstArgumentPosition", "The first argument in a multi-line function call must be on the line after the opening parenthesis")
+        f.close_lines(open, x, mut r)
     }
     x = f.code_from(open + 1)
     if f.k(x - 1) == T_WHITESPACE && f.line(x - 1) == f.line(x) { x -= 1 }
@@ -534,14 +711,17 @@ priv fn multi_line_call(f: File, i: i64, open: i64, p: CallStyle, mut r: Report)
                 if k == T_WHITESPACE {
                     code = f.next_not(S_SPACE, x + 1, close + 1)
                     if f.line(code) != line {
-                        if !inside { r.fix(f, x, "EmptyLine", "Empty lines are not allowed in multi-line function calls") }
+                        if !inside {
+                            r.fix(f, x, "EmptyLine", "Empty lines are not allowed in multi-line function calls")
+                            r.put(x, "")
+                        }
                         continue
                     }
                 }
-                let want = base + p.indent
+                let want = base + p.indent + moved
                 if f.line(code) == f.line(close) {
                     inside = false
-                    want = base
+                    want = base + moved
                 }
                 let found: i64 = 0
                 if k == T_WHITESPACE || k == T_DOC_COMMENT_WHITESPACE { found = f.length(x) }
@@ -551,6 +731,15 @@ priv fn multi_line_call(f: File, i: i64, open: i64, p: CallStyle, mut r: Report)
                 }
                 if found < want || (!inside && want != found) {
                     r.fix(f, x, "Indent", "Multi-line function call not indented correctly; expected $want spaces but found $found")
+                    r.begin()
+                    if found == 0 {
+                        r.before(x, blanks(want))
+                        if f.scope_opener(x) >= 0 { f.move_block(x, f.scope_closer(x), want, mut r) }
+                    } else {
+                        if k == T_COMMENT { r.put(x, "${blanks(want)}${text_of(trim_start(f.text(x)))}") } else { r.put(x, blanks(want)) }
+                        if f.scope_opener(x + 1) >= 0 { f.move_block(x + 1, f.scope_closer(x + 1), want - found, mut r) }
+                    }
+                    r.end()
                 }
             }
             if !inside {
@@ -563,6 +752,11 @@ priv fn multi_line_call(f: File, i: i64, open: i64, p: CallStyle, mut r: Report)
             if next < 0 { continue }
             if !p.multiple && f.line(x) == f.line(next) {
                 r.fix(f, next, "MultipleArguments", "Only one argument is allowed per line in a multi-line function call")
+                r.begin()
+                let y = next - 1
+                while y > x && f.k(y) == T_WHITESPACE { r.put(y, ""); y -= 1 }
+                r.before(next, "${f.eol.text()}${blanks(base + p.indent)}")
+                r.end()
             }
             arg_start = next
             arg_end = f.statement_end(next, S_COLON)
@@ -585,6 +779,8 @@ pub fn File.bracket_spacing(f: File, i: i64, after_open: i64, before_close: i64,
         if f.k(open + 1) == T_WHITESPACE { found = if holds(f.text(open + 1), '\n') { NEWLINE } else { f.length(open + 1) } }
         if found != after_open {
             r.fix(f, open + 1, "SpacingAfterOpenBrace", "Expected $after_open spaces after opening bracket; ${gap(found)} found")
+            if found == 0 { r.after(open, blanks(after_open)) }
+            else { r.put(open + 1, if found == NEWLINE { "" } else { blanks(after_open) }) }
         }
     }
     if f.line(f.prev_not(S_SPACE, close - 1, open)) == f.line(close) {
@@ -597,6 +793,7 @@ pub fn File.bracket_spacing(f: File, i: i64, after_open: i64, before_close: i64,
         }
         if found != before_close {
             r.fix(f, close - 1, "SpaceBeforeCloseBrace", "Expected $before_close spaces before closing bracket; $found found")
+            if found == 0 { r.before(close, blanks(before_close)) } else { r.put(close - 1, blanks(before_close)) }
         }
     }
 }
@@ -610,6 +807,12 @@ pub fn namespace_line(f: File, i: i64, mut r: Report) -> i64 {
     let next = f.next_not(S_SPACE, x, f.n)
     if next >= 0 && f.line(next) - f.line(x) != 1 {
         r.fix(f, i, "BlankLineAfter", "There must be one blank line after the namespace declaration")
+        if f.line(next) <= f.line(x) { r.before(x, f.eol.text()) } else {
+            r.begin()
+            for y in x..next { if f.line(y) == f.line(next) { break }; r.put(y, "") }
+            r.after(x, f.eol.text())
+            r.end()
+        }
     }
     ON
 }
@@ -624,14 +827,63 @@ priv const S_USING_SCOPES: [u64; 4] = set_of([T_CLASS, T_TRAIT, T_ENUM])
 priv const S_USE_ENDS: [u64; 4] = set_of([T_COMMA, T_SEMICOLON, T_OPEN_USE_GROUP, T_CLOSE_TAG])
 priv const S_LAST_USE_ENDS: [u64; 4] = set_of([T_SEMICOLON, T_CLOSE_USE_GROUP, T_CLOSE_TAG])
 
+/// Whether token `i` is one or more line endings and nothing else.
+priv fn File.is_line_end(f: File, i: i64) -> bool {
+    let t = f.text(i)
+    for c in t { if c != '\n' && c != '\r' { return false } }
+    t.len > 0
+}
+
+/// Makes an import of its own of each name after the `use` at `i`; `at` is the first comma or the curly bracket.
+priv fn File.split_use(f: File, i: i64, at: i64, mut r: Report) {
+    if !r.fixing { return }
+    let eol = f.eol.text()
+    if f.k(at) == T_COMMA {
+        let word = if f.is(i + 2, "const") { "use const" } else if f.is(i + 2, "function") { "use function" } else { "use" }
+        r.put(at, ";$eol$word${if f.k(at + 1) != T_WHITESPACE { " " } else { "" }}")
+        return
+    }
+    let close = f.next_kind(T_CLOSE_USE_GROUP, at + 1, f.n)
+    let base = text_of(trim_tail(bytes_of(f.join(i, at - i))))
+    let last = f.prev_not(S_SPACE, close - 1, 0)
+    r.begin()
+    r.clear(i, at + 1)
+    if f.is_line_end(at + 1) { r.put(at + 1, "") }
+    let next = at
+    while true {
+        next = f.next_not(S_EMPTY_TOKENS, next + 1, close)
+        if next < 0 { break }
+        for x in (f.prev_not(S_SPACE, next - 1, 0) + 1)..next { if !f.is_line_end(x) { r.put(x, "") } }
+        if f.is(next, "const") || f.is(next, "function") {
+            r.before(next, "use ")
+            next = f.next_not(S_EMPTY_TOKENS, next + 1, close)
+            r.before(next, base.replace("use ", ""))
+        } else { r.before(next, base) }
+        next = f.next_kind(T_COMMA, next + 1, close)
+        if next < 0 { r.after(last, ";"); break }
+        let then = f.next_not(S_EMPTY_TOKENS, next + 1, close)
+        if then >= 0 && f.line(then) == f.line(next) {
+            let prev = f.prev_not(S_SPACE, then - 1, next)
+            if prev == next { r.put(next, ";$eol") } else { r.put(next, ";"); r.after(prev, eol) }
+        } else { r.put(next, ";") }
+    }
+    let end = f.code_from(close + 1)
+    r.clear(last + 1, if end >= 0 && f.k(end) == T_SEMICOLON { end + 1 } else { close + 1 })
+    r.end()
+}
+
 /// PSR2.Namespaces.UseDeclaration
 pub fn use_declaration(f: File, i: i64, mut r: Report) -> i64 {
     if f.is_other_use(i) { return ON }
-    if !f.is(i + 1, " ") { r.fix(f, i, "SpaceAfterUse", "There must be a single space after the USE keyword") }
+    if !f.is(i + 1, " ") {
+        r.fix(f, i, "SpaceAfterUse", "There must be a single space after the USE keyword")
+        r.put(i + 1, " ")
+    }
     let next = f.next_in(S_USE_ENDS, i + 1, f.n)
     if next >= 0 && f.k(next) != T_SEMICOLON && f.k(next) != T_CLOSE_TAG {
         let fixable = f.k(next) == T_COMMA || f.next_kind(T_CLOSE_USE_GROUP, next + 1, f.n) >= 0
         r.error_if(f, i, fixable, "MultipleDeclarations", "There must be one USE keyword per declaration")
+        if fixable { f.split_use(i, next, mut r) }
     }
     if f.prev_kind(T_NAMESPACE, i - 1, 0) < 0 && f.next_kind(T_NAMESPACE, i + 1, f.n) >= 0 {
         r.error(f, i, "UseBeforeNamespace", "USE declarations must go after the namespace declaration")
@@ -661,6 +913,12 @@ pub fn use_declaration(f: File, i: i64, mut r: Report) -> i64 {
     let lines = f.line(first) - f.line(end) - 1
     if lines != 1 {
         r.fix(f, i, "SpaceAfterLastUse", "There must be one blank line after the last USE statement; ${std.num.max(lines, 0)} found;")
+        if lines <= 0 { r.after(end, f.eol.text()) } else {
+            r.begin()
+            for x in (end + 1)..first { if f.line(x) == f.line(first) { break }; r.put(x, "") }
+            r.after(end, f.eol.text())
+            r.end()
+        }
     }
     ON
 }

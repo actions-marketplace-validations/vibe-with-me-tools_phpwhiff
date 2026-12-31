@@ -151,6 +151,12 @@ pub fn current_time_stamp(f: File, i: i64, mut r: Report) -> i64 {
     }
     let commented = f.next_in(S_COMMENT_TOKENS, i + 1, f.paren_closer(open) + 1) >= 0
     r.error_if(f, i, !commented, "RequestedUTC", "Don't use current_time() for retrieving a Unix (UTC) timestamp. Use time() instead. Found: current_time( '$kind', $gmt )")
+    if !commented {
+        r.begin()
+        r.clear(i + 1, f.paren_closer(open))
+        r.put(i, "time(")
+        r.end()
+    }
     ON
 }
 
@@ -221,7 +227,10 @@ pub fn strict_in_array(f: File, i: i64, mut r: Report) -> i64 {
 pub fn type_cast(f: File, i: i64, mut r: Report) -> i64 {
     let cast = f.string(i).replace(" ", "")
     match f.k(i) {
-        T_DOUBLE_CAST => if low_of(cast) != "(float)" { r.fix(f, i, "DoubleRealFound", "Normalized type keywords must be used; expected \"(float)\" but found \"$cast\"") },
+        T_DOUBLE_CAST => if low_of(cast) != "(float)" {
+            r.fix(f, i, "DoubleRealFound", "Normalized type keywords must be used; expected \"(float)\" but found \"$cast\"")
+            r.put(i, "(float)")
+        },
         T_UNSET_CAST => { r.error(f, i, "UnsetFound", "Using the \"(unset)\" cast is forbidden as the type cast is removed in PHP 8.0. Use the \"unset()\" language construct instead.") },
         T_BINARY_CAST => { r.warn(f, i, "BinaryFound", "Using binary casting is strongly discouraged. Found: \"$cast\"") },
         _ => {},

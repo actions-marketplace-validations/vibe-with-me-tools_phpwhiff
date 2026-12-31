@@ -414,6 +414,7 @@ pub fn capital_p(f: File, i: i64, mut r: Report) -> i64 {
     let before = f.prev_in(S_BEFORE_VALUE, i - 1, 0)
     if before > 0 && f.k(before) == T_CONST { return ON }
     let kept: Vec<str> = []
+    let places: Vec<u64> = []
     let from: u64 = 0
     for m in found {
         let word = m.groups[1].clone()
@@ -421,12 +422,21 @@ pub fn capital_p(f: File, i: i64, mut r: Report) -> i64 {
         for pattern in ["http[s]?://[^\\s<>'\\x22()]*$word", "[a-z]+=(['\\x22])$word\\1", "\\\\'$word\\\\'", "(?:\\?|&amp;|&)[a-z0-9_]+=$word(?:&|$$)"] {
             if rx(pattern, false).find_at(bytes_of(text), from) is .Some(_) { excused = true; break }
         }
-        if !excused { kept.push(word) }
+        if !excused { kept.push(word); places.push(m.starts[1].to_u64()) }
         from = m.end
     }
     let bad = misspelled(kept)
     if bad.len() == 0 { return ON }
     let code = if has(S_COMMENT_TOKENS, k) { "MisspelledInComment" } else { "MisspelledInText" }
     r.warn_fix(f, i, code, "Please spell \"WordPress\" correctly. Found ${bad.len()} misspelling(s): ${std.text.join(bad, ", ")}")
+    if r.fixing {
+        // The original keeps the places it found first, even when an earlier change moved the later ones.
+        for n in 0..kept.len() {
+            let all = bytes_of(text)
+            let at = std.num.min(places[n], all.len)
+            text = "${text_of(all[0..at])}WordPress${text_of(all[std.num.min(at + kept[n].len(), all.len)..all.len])}"
+        }
+        r.put(i, text)
+    }
     ON
 }

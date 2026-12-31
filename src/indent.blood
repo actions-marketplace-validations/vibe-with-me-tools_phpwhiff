@@ -179,7 +179,13 @@ pub fn scope_indent(f: File, i: i64, p: Props, mut r: Report) -> i64 {
         if check >= 0 && !exact && (f.cond(check) >= 0 || (f.scope_opener(check) >= 0 && f.scope_opener(check) == check)) {
             let owner = if f.cond(check) >= 0 { f.inner_cond(check) } else { f.scope_condition(check) }
             let off = s.off(f.first_on_line(S_SPACE, owner, true))
-            if (off < 0 && found > now) || (off > 0 && found < now) { s.moved[check.to_u64()] = off.to_i32() }
+            if (off < 0 && found > now) || (off > 0 && found < now) {
+                s.moved[check.to_u64()] = off.to_i32()
+                if r.fixing {
+                    found += off
+                    f.shift_line(check, found, off, p.scope_tabs, true, mut r)
+                }
+            }
         }
         // The end of a scope goes back to where the scope started.
         let closes = if check >= 0 {
@@ -240,6 +246,7 @@ pub fn scope_indent(f: File, i: i64, p: Props, mut r: Report) -> i64 {
                 s.moved[check.to_u64()] = (want - found).to_i32()
                 let least = if exact { "" } else { "at least " }
                 r.fix(f, check, if exact { "IncorrectExact" } else { "Incorrect" }, "Line indented incorrectly; expected $least${f.indents(want, found, p.scope_tabs)}")
+                f.shift_line(check, want, want - found, p.scope_tabs, false, mut r)
             }
             x = check
         }
@@ -325,6 +332,36 @@ pub fn scope_indent(f: File, i: i64, p: Props, mut r: Report) -> i64 {
         }
     }
     f.n
+}
+
+/// `n` columns of indent.
+priv fn File.padding(f: File, n: i64, tabs: bool) -> str {
+    if !tabs || n <= 0 { return blanks(n) }
+    let by = if f.tab_width == 0 { 4 } else { f.tab_width }
+    let out = ""
+    for _i in 0..(n / by) { out.push_byte('\t') }
+    out.push(blanks(n % by))
+    out
+}
+
+/// Gives the line of token `i` an indent of `length`, `change` more than it had. A doc comment moves as a whole.
+/// `always` is for changes that belong to no finding.
+priv fn File.shift_line(f: File, i: i64, length: i64, change: i64, tabs: bool, always: bool, mut r: Report) {
+    if !r.fixing || f.k(i) == T_INLINE_HTML { return }
+    let least = if !tabs { 0 } else if f.tab_width == 0 { 4 } else { f.tab_width }
+    let pad = if length < least { "" } else { f.padding(length, tabs) }
+    let from = r.edits.len()
+    if f.column(i) == 1 { r.put(i, "$pad${text_of(trim_start(f.text(i)))}") } else { r.put(i - 1, pad) }
+    if f.k(i) == T_DOC_COMMENT_OPEN_TAG {
+        r.if_done()
+        for x in (i + 1)..f.comment_end(i) {
+            if f.column(x) != 1 { continue }
+            let had = if f.k(x) == T_DOC_COMMENT_WHITESPACE { f.length(x) } else { 0 }
+            r.put(x, f.padding(had + change, tabs))
+        }
+        r.join()
+    }
+    if always { for n in from..r.edits.len() { r.edits[n].finding = -1 } }
 }
 
 priv fn is_open(scopes: Vec<Open>, closer: i64) -> bool {

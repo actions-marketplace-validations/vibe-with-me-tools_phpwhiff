@@ -248,7 +248,20 @@ pub fn concat_spacing(f: File, i: i64, p: Props, mut r: Report) -> i64 {
     let fine_after = (after == want && after != NEWLINE) || (after == NEWLINE && p.concat_newlines)
     if fine_before && fine_after { return ON }
     r.fix(f, i, "PaddingFound", if want == 0 { "Concat operator must not be surrounded by spaces" } else if want > 1 { "Concat operator must be surrounded by $want spaces" } else { "Concat operator must be surrounded by a single space" })
+    if !any && (before != NEWLINE || !p.concat_newlines) { f.concat_gap(i - 1, i - 2, want, mut r) }
+    if after != NEWLINE || !p.concat_newlines { f.concat_gap(i + 1, i + 2, want, mut r) }
     ON
+}
+
+/// Makes the space between a dot and token `beyond` `want` wide; `at` is the token next to the dot.
+priv fn File.concat_gap(f: File, at: i64, beyond: i64, want: i64, mut r: Report) {
+    if f.k(at) == T_WHITESPACE {
+        r.begin()
+        r.put(at, blanks(want))
+        // A number would take the dot for its own.
+        if want == 0 && (f.k(beyond) == T_LNUMBER || f.k(beyond) == T_DNUMBER) { r.put(beyond, "(${f.string(beyond)})") }
+        r.end()
+    } else if want > 0 { r.after(if beyond < at { at } else { at - 1 }, blanks(want)) }
 }
 
 const NEEDS_DOUBLE: [u8; 17] = ['0', '1', '2', '3', '4', '5', '6', '7', 'n', 'r', 'f', 't', 'v', 'x', 'b', 'e', 'u']
@@ -277,6 +290,13 @@ pub fn double_quotes(f: File, i: i64, mut r: Report) -> i64 {
         if text[n] == '\\' && n + 1 < text.len { for c in NEEDS_DOUBLE { if c == text[n + 1] { return next } } }
     }
     r.fix(f, i, "NotRequired", "String ${text_of(text).replace("\r", r"\r").replace("\n", r"\n")} does not require double quotes; use single quotes instead")
+    if r.fixing {
+        let inner = text_of(text[1..(text.len - 1)]).replace("\\\"", "\"").replace("\\$$", "$$")
+        r.begin()
+        r.put(i, "'$inner'")
+        r.clear(i + 1, next)
+        r.end()
+    }
     next
 }
 
@@ -292,6 +312,12 @@ pub fn semicolon_spacing(f: File, i: i64, mut r: Report) -> i64 {
     if f.k(prev) == T_SEMICOLON || (in_for && prev == f.paren_opener(owner)) || (prev >= 0 && f.scope_opener(prev) == prev) { return ON }
     prev = std.num.max(prev, 0)
     r.fix(f, i, "Incorrect", "Space found before semicolon; expected \"${f.string(prev)};\" but found \"${escaped("${f.join(prev, i - prev)};")}\"")
+    r.begin()
+    let x = i - 1
+    while x > prev && f.k(x) == T_WHITESPACE { r.put(x, ""); x -= 1 }
+    r.after(prev, ";")
+    r.put(i, "")
+    r.end()
     ON
 }
 
@@ -303,7 +329,14 @@ pub fn embedded_php(f: File, i: i64, mut r: Report) -> i64 {
     ON
 }
 
-priv fn empty_php(f: File, i: i64, mut r: Report) { r.fix(f, i, "Empty", "Empty embedded PHP tag found") }
+priv fn empty_php(f: File, i: i64, close: i64, mut r: Report) {
+    r.fix(f, i, "Empty", "Empty embedded PHP tag found")
+    r.begin()
+    r.clear(i, close + 1)
+    let ends_line = close + 1 < f.n && f.line(close + 1) != f.line(close)
+    if ends_line && f.k(i - 1) == T_INLINE_HTML && f.line(i - 1) == f.line(i) && f.column(i - 1) == 1 && f.is_blank(i - 1) { r.put(i - 1, "") }
+    r.end()
+}
 
 priv fn File.long_php(f: File, i: i64, close: i64, mut r: Report) {
     if f.prev_in(S_OPEN_TAGS, i - 1, 0) < 0 { return }
@@ -313,21 +346,37 @@ priv fn File.long_php(f: File, i: i64, close: i64, mut r: Report) {
     if close >= 0 {
         after = f.next_not(S_SPACE, close + 1, f.n)
         if after < 0 { return }
-        if first == close { return empty_php(f, i, mut r) }
+        if first == close { return empty_php(f, i, close, mut r) }
     }
-    if f.line(first) == f.line(i) { r.fix(f, i, "ContentAfterOpen", "Opening PHP tag must be on a line by itself") }
-    else if f.scope_closer(first) != first {
+    let want: i64 = -1
+    if f.line(first) == f.line(i) {
+        r.fix(f, i, "ContentAfterOpen", "Opening PHP tag must be on a line by itself")
+        r.begin()
+        r.put(i, "${text_of(rtrim(f.text(i)))}${f.eol.text()}${blanks(f.line_indent(i))}")
+        if f.k(i + 1) == T_WHITESPACE { r.put(i + 1, "") }
+        r.end()
+    } else if f.scope_closer(first) != first {
         if f.line(first) > f.line(i) + 1 {
             let x = i + 1
             while f.line(x) != f.line(i) + 1 { x += 1 }
             r.fix(f, x, "SpacingBefore", "Blank line found at start of embedded PHP content")
+            r.begin()
+            for y in (i + 1)..first { if f.line(y) != f.line(first) && f.line(y) != f.line(i) { r.put(y, "") } }
+            r.end()
         }
-        let want = f.line_indent(i)
-        if f.column(first) - 1 != want { r.fix(f, first, "Indent", "First line of embedded PHP code must be indented $want spaces; ${f.column(first) - 1} found") }
+        want = f.line_indent(i)
+        if f.column(first) - 1 != want {
+            r.fix(f, first, "Indent", "First line of embedded PHP code must be indented $want spaces; ${f.column(first) - 1} found")
+            if f.column(first) == 1 { r.before(first, blanks(want)) } else { r.put(first - 1, blanks(want)) }
+        }
     }
     let before = f.prev_not(S_SPACE, i - 1, 0)
     if f.line(before) == f.line(i) && ((f.k(before) == T_INLINE_HTML && !f.is_blank(before)) || (f.k(before - 1) != T_INLINE_HTML && f.line(before - 1) == f.line(i))) {
         r.fix(f, i, "ContentBeforeOpen", "Opening PHP tag must be on a line by itself")
+        r.begin()
+        r.before(i, "${f.eol.text()}${blanks(f.line_indent(before))}")
+        if f.k(i - 1) == T_INLINE_HTML && f.is_blank(i - 1) { r.put(i - 1, "") }
+        r.end()
     } else {
         let x = before - 1
         while x > 0 {
@@ -338,30 +387,54 @@ priv fn File.long_php(f: File, i: i64, close: i64, mut r: Report) {
             x -= 1
         }
         let most = f.line_indent(std.num.max(x, 0)) + 4
-        if f.column(i) - 1 > most { r.fix(f, i, "OpenTagIndent", "Opening PHP tag indent incorrect; expected no more than $most spaces but found ${f.column(i) - 1}") }
+        if f.column(i) - 1 > most {
+            r.fix(f, i, "OpenTagIndent", "Opening PHP tag indent incorrect; expected no more than $most spaces but found ${f.column(i) - 1}")
+            r.put(i - 1, blanks(most))
+        }
     }
     if close < 0 { return }
     let last = f.prev_not(S_SPACE, close - 1, i + 1)
-    if f.line(last) == f.line(close) { r.fix(f, close, "ContentBeforeEnd", "Closing PHP tag must be on a line by itself") }
-    else if after >= 0 && f.line(after) == f.line(close) { r.fix(f, close, "ContentAfterEnd", "Closing PHP tag must be on a line by itself") }
+    if f.line(last) == f.line(close) {
+        r.fix(f, close, "ContentBeforeEnd", "Closing PHP tag must be on a line by itself")
+        let indent = if want >= 0 && f.line(first) == f.line(last) { want } else { f.line_indent(close) }
+        r.begin()
+        if f.k(close - 1) == T_WHITESPACE { r.put(close - 1, "") }
+        r.before(close, "${f.eol.text()}${blanks(indent)}")
+        r.end()
+    } else if after >= 0 && f.line(after) == f.line(close) {
+        r.fix(f, close, "ContentAfterEnd", "Closing PHP tag must be on a line by itself")
+        r.begin()
+        r.after(close, "${f.eol.text()}${blanks(f.line_indent(close))}")
+        if f.k(after) == T_INLINE_HTML { r.put(after, trim_start(f.text(after))) }
+        if f.is_in(after, S_OPEN_TAGS) { r.put(after, f.string(after)) }
+        r.end()
+    }
     if f.next_in(S_OPEN_TAGS, close + 1, f.n) < 0 { return }
     let code = f.prev_not(S_EMPTY_TOKENS, close - 1, i + 1)
     if (code < 0 || f.scope_closer(code) != code) && f.line(last) < f.line(close) - 1 {
         let x = close - 1
         while f.line(x) != f.line(close) - 1 { x -= 1 }
         r.fix(f, x, "SpacingAfter", "Blank line found at end of embedded PHP content")
+        r.begin()
+        for y in (last + 1)..close { if f.line(y) != f.line(last) && f.line(y) != f.line(close) { r.put(y, "") } }
+        r.end()
     }
 }
 
 priv fn File.inline_php(f: File, i: i64, close: i64, mut r: Report) {
-    if f.next_not(S_SPACE, i + 1, close) < 0 { return empty_php(f, i, mut r) }
+    if f.next_not(S_SPACE, i + 1, close) < 0 { return empty_php(f, i, close, mut r) }
     let lead: i64 = if f.k(i) == T_OPEN_TAG && lower_text(f.text(i)).starts_with("<?php") { 1 } else { 0 }
     if f.k(i + 1) == T_WHITESPACE { lead += f.length(i + 1) }
-    if lead != 1 { r.fix(f, i, "SpacingAfterOpen", "Expected 1 space after opening PHP tag; $lead found") }
+    if lead != 1 {
+        r.fix(f, i, "SpacingAfterOpen", "Expected 1 space after opening PHP tag; $lead found")
+        if f.k(i + 1) != T_WHITESPACE { r.after(i, " ") }
+        else { r.put(i + 1, if f.k(i) == T_OPEN_TAG && lower_text(f.text(i)).starts_with("<?php") { "" } else { " " }) }
+    }
     let prev = f.prev_not(S_EMPTY_TOKENS, close - 1, i)
     if prev != i {
         if f.scope_opener(prev) != prev && f.scope_closer(prev) != prev && f.k(prev) != T_SEMICOLON {
             r.fix(f, i, if f.k(i) == T_OPEN_TAG_WITH_ECHO { "ShortOpenEchoNoSemicolon" } else { "NoSemicolon" }, "Inline PHP statement must end with a semicolon")
+            r.after(prev, ";")
         } else if f.k(prev) == T_SEMICOLON {
             let count: i64 = 1
             for x in (i + 1)..prev { if f.k(x) == T_SEMICOLON { count += 1 } }
@@ -375,7 +448,12 @@ priv fn File.inline_php(f: File, i: i64, close: i64, mut r: Report) {
         let t = f.text(close - 1)
         if t.len > 0 && t[t.len - 1] == ' ' { trail = (t.len - rtrim(t).len).to_i64() }
     }
-    if trail != 1 { r.fix(f, i, "SpacingBeforeClose", "Expected 1 space before closing PHP tag; $trail found") }
+    if trail != 1 {
+        r.fix(f, i, "SpacingBeforeClose", "Expected 1 space before closing PHP tag; $trail found")
+        if trail == 0 { r.before(close, " ") }
+        else if k == T_WHITESPACE { r.put(close - 1, " ") }
+        else { r.put(close - 1, "${text_of(rtrim(f.text(close - 1)))} ") }
+    }
 }
 
 /// How far the line of token `i` is indented; for a line inside a comment, that of where it starts.

@@ -25,7 +25,93 @@ pub fn inline_control_structure(f: File, i: i64, p: Props, mut r: Report) -> i64
     if f.k(next) == T_OPEN_CURLY_BRACKET || f.k(next) == T_COLON { return f.n }
     if p.inline_error { r.fix(f, i, "NotAllowed", "Inline control structures are not allowed") }
     else { r.warn_fix(f, i, "Discouraged", "Inline control structures are discouraged") }
+    if r.fixing { f.add_braces(i, mut r) }
     ON
+}
+
+priv const S_INLINE_OWNERS: [u64; 4] = set_of([T_IF, T_ELSE, T_ELSEIF, T_FOREACH, T_WHILE, T_DO, T_FOR])
+priv const S_TRIED: [u64; 4] = set_of([T_TRY, T_CATCH, T_FINALLY])
+priv const S_SEMICOLON_CURLY: [u64; 4] = set_of([T_SEMICOLON, T_CLOSE_CURLY_BRACKET])
+
+/// Where the statement after token `closer` ends, or -1 when it holds another one without braces:
+/// those are done from the inside out, one pass for each.
+priv fn File.inline_end(f: File, closer: i64) -> i64 {
+    let last = closer
+    let end = closer + 1
+    while end < f.n {
+        let k = f.k(end)
+        if k == T_SEMICOLON { return end }
+        if k == T_CLOSE_TAG { return last }
+        if has(S_INLINE_OWNERS, k) && f.scope_opener(end) < 0 { return -1 }
+        if f.scope_opener(end) >= 0 {
+            end = f.scope_closer(end)
+            let next = f.code_from(end + 1)
+            let n = f.k(next)
+            if k == T_DO || k == T_IF || k == T_ELSEIF || has(S_TRIED, k) {
+                if next < 0 { return end }
+                if (k == T_IF || k == T_ELSEIF) && (n == T_ELSEIF || n == T_ELSE) { end += 1; continue }
+                if has(S_TRIED, k) && (n == T_CATCH || n == T_FINALLY) { end += 1; continue }
+                if k == T_DO && n == T_WHILE {
+                    end = f.next_kind(T_SEMICOLON, next + 1, f.n)
+                    if end < 0 { return -1 }
+                }
+            } else if k == T_CLOSURE && next >= 0 && n == T_SEMICOLON { end = next }
+            if f.k(end) != T_END_HEREDOC && f.k(end) != T_END_NOWDOC { return end }
+        }
+        if f.paren_closer(end) >= 0 {
+            end = f.paren_closer(end)
+            last = end
+        } else if f.k(end) != T_WHITESPACE { last = end }
+        end += 1
+    }
+    last
+}
+
+/// The comment that ends the line of token `end`, or `end` itself.
+priv fn File.trailing_comment(f: File, end: i64, comments: [u64; 4]) -> i64 {
+    let x = end
+    while x + 1 < f.n && f.line(x) == f.line(x + 1) { x += 1 }
+    if f.is_in(x, comments) || (f.k(x) == T_WHITESPACE && f.is_in(x - 1, comments)) { x } else { end }
+}
+
+/// Puts braces around the one statement that belongs to `i`.
+priv fn File.add_braces(f: File, i: i64, mut r: Report) {
+    let closer = if f.paren_closer(i) >= 0 { f.paren_closer(i) } else { i }
+    let end = f.inline_end(closer)
+    if end < 0 { return }
+    let content = f.code_from(end + 1)
+    let ends_line = content < 0 || f.line(content) != f.line(end)
+    let tight = f.k(closer + 1) != T_WHITESPACE && f.k(closer + 1) != T_SEMICOLON
+    r.begin()
+    r.after(closer, if tight { " { " } else { " {" })
+    // A lone semicolon is no statement: the brace takes its place.
+    if ends_line && f.next_not(S_SPACE, closer + 1, end + 1) == end {
+        let last = f.trailing_comment(end, set_of([T_COMMENT]))
+        if last != end {
+            r.put(end, "")
+            r.before(last, f.eol.text())
+            r.after(last, "}")
+        } else { r.put(end, "}") }
+        r.end()
+        return
+    }
+    let last = if ends_line { f.trailing_comment(end, S_COMMENT_TOKENS) } else { end }
+    let added = ""
+    if last == end {
+        added = f.eol.text()
+        if !f.is_in(end, S_SEMICOLON_CURLY) { r.after(end, "; ") }
+    }
+    let next = f.next_not(S_SPACE, last + 1, f.n)
+    if next >= 0 && (f.k(next) == T_ELSE || f.k(next) == T_ELSEIF) { r.before(next, "} ") } else {
+        let first = i
+        while first > 0 && f.column(first) != 1 { first -= 1 }
+        let indent = ""
+        if f.k(first) == T_WHITESPACE { indent = f.string(first) }
+        else if f.k(first) == T_INLINE_HTML || f.k(first) == T_OPEN_TAG { added = "" }
+        let tail = if next >= 0 && f.k(last) == T_COMMENT { f.eol.text() } else { "" }
+        r.after(last, "$added$indent}$tail")
+    }
+    r.end()
 }
 
 pub fn byte_order_mark(f: File, i: i64, mut r: Report) -> i64 {
@@ -44,6 +130,15 @@ pub fn line_endings(f: File, p: Props, mut r: Report) -> i64 {
     if found == p.eol { return f.n }
     if found == r"\n" && f.line(f.n - 1) == 1 && !f.is(f.n - 1, "\n") { return f.n }
     r.fix(f, 0, "InvalidEOLChar", "End of line character is invalid; expected \"${p.eol}\" but found \"$found\"")
+    if !r.fixing { return f.n }
+    let eol = match p.eol { r"\n" => "\n", r"\r" => "\r", r"\r\n" => "\r\n", _ => p.eol.clone() }
+    for i in 0..f.n {
+        if i + 1 < f.n && f.line(i + 1) <= f.line(i) { continue }
+        let t = f.source(i)
+        let end = t.len
+        while end > 0 && (t[end - 1] == '\r' || t[end - 1] == '\n') { end -= 1 }
+        if t.len > 0 { r.put(i, "${text_of(t[0..end])}$eol") }
+    }
     f.n
 }
 
@@ -107,6 +202,12 @@ pub fn multiple_statements(f: File, i: i64, mut r: Report) -> i64 {
     }
     if f.line(prev) != f.line(i) || f.in_for(i) || f.in_for(prev) { return ON }
     r.error_if(f, i, fixable, "SameLine", "Each PHP statement must be on a line by itself")
+    if fixable {
+        r.begin()
+        r.after(prev, f.eol.text())
+        if f.k(prev + 1) == T_WHITESPACE { r.put(prev + 1, "") }
+        r.end()
+    }
     ON
 }
 
@@ -147,12 +248,25 @@ pub fn File.argument_spacing(f: File, open: i64, mut r: Report) {
         if f.inner_paren(x) != open { continue }
         if f.k(x - 1) == T_WHITESPACE && !f.is_in(f.code_before(x - 2), S_HEREDOC_TOKENS) {
             r.fix(f, x, "SpaceBeforeComma", "Space found before comma in argument list")
+            let prev = f.code_before(x - 2)
+            r.begin()
+            if f.line(prev) != f.line(x) {
+                r.after(prev, ",")
+                r.put(x, "")
+            } else { r.put(x - 1, "") }
+            r.end()
         }
         if f.k(x + 1) != T_WHITESPACE {
-            if x + 1 != close { r.fix(f, x, "NoSpaceAfterComma", "No space found after comma in argument list") }
+            if x + 1 != close {
+                r.fix(f, x, "NoSpaceAfterComma", "No space found after comma in argument list")
+                r.after(x, " ")
+            }
         } else if f.line(f.code_from(x + 1)) == f.line(x) {
             let space = f.length(x + 1)
-            if space > 1 { r.fix(f, x, "TooMuchSpaceAfterComma", "Expected 1 space after comma in argument list; $space found") }
+            if space > 1 {
+                r.fix(f, x, "TooMuchSpaceAfterComma", "Expected 1 space after comma in argument list; $space found")
+                r.put(x + 1, " ")
+            }
         }
     }
 }
@@ -239,6 +353,7 @@ pub fn short_open_tag(f: File, i: i64, mut r: Report) -> i64 {
         if f.k(next) != T_CLOSE_TAG {
             let word = f.string(next)
             r.fix(f, i, "EchoFound", "Short PHP opening tag used with echo; expected \"<?php echo $word ...\" but found \"${f.string(i)} $word ...\"")
+            r.put(i, if f.k(i + 1) != T_WHITESPACE { "<?php echo " } else { "<?php echo" })
         }
     }
     if k != T_INLINE_HTML { return ON }
@@ -310,6 +425,7 @@ pub fn lower_case_constant(f: File, i: i64, mut r: Report) -> i64 {
 priv fn literal_case(f: File, i: i64, mut r: Report) {
     if has_upper(f.text(i)) {
         r.fix(f, i, "Found", "TRUE, FALSE and NULL must be lowercase; expected \"${lower_text(f.text(i))}\" but found \"${f.string(i)}\"")
+        r.put(i, lower_text(f.text(i)))
     }
 }
 
@@ -332,6 +448,7 @@ pub fn lower_case_keyword(f: File, i: i64, mut r: Report) -> i64 {
     if has_upper(t) {
         let shown = visible(t)
         r.fix(f, i, "Found", "PHP keywords must be lowercase; expected \"${lower_text(shown)}\" but found \"$shown\"")
+        r.put(i, lower_text(t))
     }
     ON
 }
@@ -348,6 +465,7 @@ priv fn is_php_type(b: [u8]) -> bool {
 priv fn type_case(f: File, i: i64, b: [u8], code: str, what: str, mut r: Report) {
     if has_upper(b) && is_php_type(b) {
         r.fix(f, i, code, "PHP $what must be lowercase; expected \"${lower_text(b)}\" but found \"${text_of(b)}\"")
+        r.put(i, lower_text(b))
     }
 }
 
@@ -377,6 +495,7 @@ pub fn lower_case_type(f: File, i: i64, mut r: Report) -> i64 {
         let t = f.text(i)
         if has_upper(t) {
             r.fix(f, i, "TypeCastFound", "PHP type casts must be lowercase; expected \"${lower_text(t)}\" but found \"${text_of(t)}\"")
+            r.put(i, lower_text(t))
         }
         return ON
     }
@@ -447,7 +566,10 @@ pub fn tab_indent(f: File, mut r: Report) -> i64 {
             let text = if first { "Spaces must be used to indent lines; tabs are not allowed" } else { "Spaces must be used for alignment; tabs are not allowed" }
             let code = if first { "TabsUsed" } else { "NonIndentTabsUsed" }
             if k == T_END_HEREDOC || k == T_END_NOWDOC { r.error(f, i, "${code}HeredocCloser", text) }
-            else { r.fix(f, i, code, text) }
+            else {
+                r.fix(f, i, code, text)
+                r.put(i, if f.tab_width == 0 { f.string(i).replace("\t", "    ") } else { f.string(i) })
+            }
         }
         i += 1
     }
@@ -468,6 +590,11 @@ pub fn increment_spacing(f: File, i: i64, mut r: Report) -> i64 {
         let comment = f.next_not(S_SPACE, i + 1, f.n) != next
         let found = if comment { "comment" } else if f.line(i) != f.line(next) { "newline" } else { "${f.length(i + 1)}" }
         r.error_if(f, i, !comment, code, "Expected no spaces between the $name operator and ${f.string(next)}; $found found")
+        if !comment {
+            r.begin()
+            r.clear(i + 1, next)
+            r.end()
+        }
         return ON
     }
     let prev = f.code_before(i - 1)
@@ -477,8 +604,32 @@ pub fn increment_spacing(f: File, i: i64, mut r: Report) -> i64 {
         let comment = f.prev_not(S_SPACE, i - 1, 0) != prev
         let found = if comment { "comment" } else if f.line(i) != f.line(prev) { "newline" } else { "${f.length(i - 1)}" }
         r.error_if(f, i, !comment, code, "Expected no spaces between ${f.string(prev)} and the $name operator; $found found")
+        if !comment {
+            r.begin()
+            r.clear(prev + 1, i)
+            r.end()
+        }
     }
     ON
+}
+
+/// Moves the opening brace of a function to the start of a line of its own. How far in it belongs is settled in the
+/// next pass.
+priv fn File.lower_brace(f: File, brace: i64, mut r: Report) {
+    if !r.fixing { return }
+    let noted = false
+    let next = brace + 1
+    while next < f.n && f.line(next) == f.line(brace) { if f.is_in(next, S_PHPCS_COMMENT_TOKENS) { noted = true }; next += 1 }
+    r.begin()
+    if !noted {
+        if f.k(brace - 1) == T_WHITESPACE { r.put(brace - 1, "") }
+        r.before(brace, f.eol.text())
+    } else {
+        r.put(brace, "")
+        r.before(next, f.eol.text())
+        r.before(next, "{")
+    }
+    r.end()
 }
 
 /// The opening brace of a function goes on its own line.
@@ -492,19 +643,47 @@ pub fn brace_on_next_line(f: File, i: i64, prefix: str, mut r: Report) {
     }
     let prev = f.prev_not(S_EMPTY_TOKENS, brace - 1, close)
     let diff = f.line(brace) - f.line(prev)
-    if diff == 0 { r.fix(f, brace, "BraceOnSameLine", "Opening brace should be on a new line") }
-    else if diff > 1 {
+    if diff == 0 {
+        r.fix(f, brace, "BraceOnSameLine", "Opening brace should be on a new line")
+        f.lower_brace(brace, mut r)
+    } else if diff > 1 {
         let same = f.prev_not(S_SPACE, brace - 1, close) == prev
         r.error_if(f, brace, same, "BraceSpacing", "Opening brace should be on the line after the declaration; found ${diff - 1} blank line(s)")
+        if same && r.fixing {
+            r.begin()
+            let x = brace
+            while x > prev {
+                if f.line(x) != f.line(brace) { r.put(x, "") } else if f.column(x) == 1 { r.before(x, f.eol.text()) }
+                x -= 1
+            }
+            r.end()
+        }
     }
     let next = f.next_not(both(S_PHPCS_COMMENT_TOKENS, S_SPACE), brace + 1, f.n)
     if f.line(next) == f.line(brace) && next != f.scope_closer(i) {
         r.fix(f, brace, "ContentAfterBrace", "Opening brace must be the last content on the line")
+        r.after(brace, f.eol.text())
     }
     if diff != 1 { return }
     let want = f.column(f.first_on_line(S_SPACE, i, true)) - 1
     let found = f.column(brace) - 1
-    if want != found { r.fix(f, brace, "BraceIndent", "Opening brace indented incorrectly; expected $want spaces, found $found") }
+    if want != found {
+        r.fix(f, brace, "BraceIndent", "Opening brace indented incorrectly; expected $want spaces, found $found")
+        if found == 0 { r.before(brace, blanks(want)) } else { r.put(brace - 1, blanks(want)) }
+    }
+}
+
+/// Moves the opening brace of a function to the end of its declaration.
+pub fn File.pull_brace(f: File, brace: i64, mut r: Report) {
+    r.begin()
+    r.after(f.code_before(brace - 1), " {")
+    r.put(brace, "")
+    if f.k(brace + 1) == T_WHITESPACE && f.line(brace + 2) > f.line(brace) {
+        // The brace ends its line, which would stay behind empty.
+        r.put(brace + 1, "")
+        if f.k(brace - 1) == T_WHITESPACE && f.line(brace - 1) == f.line(brace) && f.line(brace - 2) < f.line(brace) { r.put(brace - 1, "") }
+    }
+    r.end()
 }
 
 /// The opening brace of a function goes on the line of its declaration.
@@ -512,10 +691,14 @@ pub fn brace_on_same_line(f: File, i: i64, mut r: Report) {
     let brace = f.scope_opener(i)
     if brace < 0 { return }
     let diff = f.line(brace) - f.line(f.code_before(brace - 1))
-    if diff > 0 { r.fix(f, brace, "BraceOnNewLine", "Opening brace should be on the same line as the declaration") }
+    if diff > 0 {
+        r.fix(f, brace, "BraceOnNewLine", "Opening brace should be on the same line as the declaration")
+        f.pull_brace(brace, mut r)
+    }
     let next = f.next_not(both(S_PHPCS_COMMENT_TOKENS, S_SPACE), brace + 1, f.n)
     if f.line(next) == f.line(brace) && next != f.scope_closer(i) && f.k(next) != T_CLOSE_TAG {
         r.fix(f, brace, "ContentAfterBrace", "Opening brace must be the last content on the line")
+        r.after(brace, f.eol.text())
     }
     if diff > 0 { return }
     let before = f.text(brace - 1)
@@ -523,5 +706,8 @@ pub fn brace_on_same_line(f: File, i: i64, mut r: Report) {
         else if same(before, "\t") { r"\t" }
         else if before.len == 1 && same(f.source(brace - 1), "\t") { r"\t" }
         else { "${before.len}" }
-    if length != "1" { r.fix(f, brace, "SpaceBeforeBrace", "Expected 1 space before opening brace; found $length") }
+    if length != "1" {
+        r.fix(f, brace, "SpaceBeforeBrace", "Expected 1 space before opening brace; found $length")
+        if length == "0" { r.before(brace, " ") } else { r.put(brace - 1, " ") }
+    }
 }

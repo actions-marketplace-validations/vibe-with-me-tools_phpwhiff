@@ -46,15 +46,25 @@ pub fn class_brace_same_line(f: File, i: i64, mut r: Report) -> i64 {
         return ON
     }
     let lines = f.line(open) - f.line(f.prev_not(S_SPACE, open - 1, i))
-    if lines > 0 { r.fix(f, open, "BraceOnNewLine", "Opening brace should be on the same line as the declaration for $name") }
+    if lines > 0 {
+        r.fix(f, open, "BraceOnNewLine", "Opening brace should be on the same line as the declaration for $name")
+        r.begin()
+        r.after(f.prev_not(S_SPACE, open - 1, i), " {")
+        r.put(open, "")
+        r.end()
+    }
     let next = f.next_not(S_SPACE, open + 1, f.n)
     if f.line(next) == f.line(open) {
         if next == f.scope_closer(i) { return ON }
         r.fix(f, open, "ContentAfterBrace", "Opening brace must be the last content on the line")
+        r.after(open, f.eol.text())
     }
     if lines > 0 { return ON }
     let length = if f.k(open - 1) != T_WHITESPACE { "0" } else if f.is(open - 1, "\t") { r"\t" } else { "${f.length(open - 1)}" }
-    if length != "1" { r.fix(f, open, "SpaceBeforeBrace", "Expected 1 space before opening brace; found $length") }
+    if length != "1" {
+        r.fix(f, open, "SpaceBeforeBrace", "Expected 1 space before opening brace; found $length")
+        if f.k(open - 1) != T_WHITESPACE || f.is(open - 1, "\t") { r.before(open, " ") } else { r.put(open - 1, " ") }
+    }
     ON
 }
 
@@ -106,20 +116,35 @@ pub fn empty_php_statement(f: File, i: i64, mut r: Report) -> i64 {
         let prev = f.prev_not(S_SPACE, i - 1, 0)
         if f.k(prev) == T_OPEN_TAG || f.k(prev) == T_OPEN_TAG_WITH_ECHO {
             r.warn_fix(f, prev, "EmptyPHPOpenCloseTagsDetected", "Empty PHP open/close tag combination detected.")
+            r.begin()
+            r.clear(prev, i + 1)
+            r.end()
         }
         return ON
     }
     let prev = f.code_before(i - 1)
     let k = f.k(prev)
+    // The end of `fn() => function () { ... };` looks like that of a block here. Without the semicolon it isn't PHP.
+    let needed = false
     if k != T_SEMICOLON && k != T_OPEN_TAG && k != T_OPEN_TAG_WITH_ECHO {
         if f.scope_condition(prev) < 0 { return ON }
         if f.scope_opener(prev) != prev && k != T_CLOSE_CURLY_BRACKET { return ON }
         let owner = f.k(f.scope_condition(prev))
         if owner == T_CLOSURE || owner == T_ANON_CLASS || owner == T_MATCH { return ON }
+        needed = owner == T_FN
     }
     let paren = f.inner_paren(i)
     if paren >= 0 && f.paren_owner(paren) >= 0 && f.k(f.paren_owner(paren)) == T_FOR { return ON }
     r.warn_fix(f, i, "SemicolonWithoutCodeDetected", "Empty PHP statement detected: superfluous semicolon.")
+    if needed { r.hold(); return ON }
+    if r.fixing {
+        r.begin()
+        // The space behind an open tag belongs to it.
+        if (k == T_OPEN_TAG || k == T_OPEN_TAG_WITH_ECHO) && f.k(i + 1) == T_WHITESPACE { r.put(i + 1, f.string(i + 1).replace(" ", "")) }
+        let x = i
+        while x > prev && (f.k(x) == T_SEMICOLON || f.k(x) == T_WHITESPACE) { r.put(x, ""); x -= 1 }
+        r.end()
+    }
     ON
 }
 
@@ -411,6 +436,12 @@ priv fn space_after_sign(f: File, i: i64, want: i64, newlines: bool, what: str, 
     if found == want { return }
     let code = if want != 0 && found == 0 { "NoSpace" } else if want != 0 && found != NEWLINE && found < want { "TooLittleSpace" } else { "TooMuchSpace" }
     r.fix(f, i, code, "Expected $want space$s after $what; ${gap(found)} found")
+    if found == 0 { r.after(i, blanks(want)) } else {
+        r.begin()
+        if want > 0 { r.put(i + 1, blanks(want)) }
+        r.clear(if want > 0 { i + 2 } else { i + 1 }, next)
+        r.end()
+    }
 }
 
 const S_AFTER_BRACE: [u64; 4] = both(S_PHPCS_COMMENT_TOKENS, S_SPACE)
@@ -419,15 +450,22 @@ pub fn function_brace_same_line(f: File, i: i64, p: Props, mut r: Report) -> i64
     let open = f.scope_opener(i)
     if open < 0 || (f.k(i) == T_FUNCTION && !p.brace_functions) || (f.k(i) == T_CLOSURE && !p.brace_closures) { return ON }
     let lines = f.line(open) - f.line(f.code_before(open - 1))
-    if lines > 0 { r.fix(f, open, "BraceOnNewLine", "Opening brace should be on the same line as the declaration") }
+    if lines > 0 {
+        r.fix(f, open, "BraceOnNewLine", "Opening brace should be on the same line as the declaration")
+        f.pull_brace(open, mut r)
+    }
     let next = f.next_not(S_AFTER_BRACE, open + 1, f.n)
     if f.line(next) == f.line(open) && next != f.scope_closer(i) && f.k(next) != T_CLOSE_TAG {
         r.fix(f, open, "ContentAfterBrace", "Opening brace must be the last content on the line")
+        r.after(open, f.eol.text())
     }
     if lines > 0 { return ON }
     let length = if f.k(open - 1) != T_WHITESPACE { "0" } else if f.is(open - 1, "\t") { r"\t" } else { "${f.text(open - 1).len}" }
     if length == "1" && same(f.source(open - 1), "\t") { length = r"\t" }
-    if length != "1" { r.fix(f, open, "SpaceBeforeBrace", "Expected 1 space before opening brace; found $length") }
+    if length != "1" {
+        r.fix(f, open, "SpaceBeforeBrace", "Expected 1 space before opening brace; found $length")
+        if length == "0" { r.before(open, " ") } else { r.put(open - 1, " ") }
+    }
     ON
 }
 
@@ -521,6 +559,19 @@ pub fn unnecessary_heredoc(f: File, i: i64, mut r: Report) -> i64 {
     }
     for e in HEREDOC_ESCAPES { if find_in(b[from..to], e) is .Some(_) { return ON } }
     r.warn_fix(f, i, "Found", "Detected heredoc without interpolation or expressions. Use nowdoc syntax instead")
+    if !r.fixing { return ON }
+    r.begin()
+    let mark = f.text(i)
+    let at: u64 = 0
+    while at < mark.len && mark[at] == '<' { at += 1 }
+    let name = text_of(trim_both(mark[at..mark.len]))
+    r.put(i, f.string(i).replace(name, "'${name.replace("\"", "")}'"))
+    for x in (i + 1)..close {
+        let was = f.string(x)
+        let now = was.replace(r"\$", "$$").replace(r"\\", "\\")
+        if now != was { r.put(x, now) }
+    }
+    r.end()
     ON
 }
 
@@ -573,6 +624,20 @@ const S_BEFORE_OWN_PAREN: [u64; 4] = both(S_FUNCTION_NAME_TOKENS, set_of([
     T_VARIABLE, T_CLOSE_PARENTHESIS, T_CLOSE_CURLY_BRACKET, T_CLOSE_SQUARE_BRACKET, T_CLOSE_SHORT_ARRAY, T_USE, T_THROW, T_YIELD, T_YIELD_FROM, T_CLONE,
 ]))
 
+/// Makes the space next to a parenthesis `want` wide: it is at token `at` and goes on in direction `way`.
+priv fn File.set_gap(f: File, at: i64, way: i64, found: i64, want: i64, mut r: Report) {
+    if !r.fixing { return }
+    if found == 0 {
+        if want > 0 { if way > 0 { r.after(at - 1, blanks(want)) } else { r.before(at + 1, blanks(want)) } }
+        return
+    }
+    r.begin()
+    let x = at + way
+    while found == NEWLINE && x > 0 && f.k(x) == T_WHITESPACE { r.put(x, ""); x += way }
+    r.put(at, blanks(want))
+    r.end()
+}
+
 pub fn arbitrary_parentheses(f: File, i: i64, p: Props, mut r: Report) -> i64 {
     if f.paren_owner(i) >= 0 { return ON }
     let open = i
@@ -590,10 +655,16 @@ pub fn arbitrary_parentheses(f: File, i: i64, p: Props, mut r: Report) -> i64 {
         }
         if i + 2 >= f.n { return ON }
         let found = if f.k(i + 1) != T_WHITESPACE { 0 } else if f.line(i + 2) != f.line(i) { NEWLINE } else { f.length(i + 1) }
-        if found != want && (found != NEWLINE || !p.paren_newlines) { r.fix(f, i, "SpaceAfterOpen", "Expected $want space after open parenthesis; ${gap(found)} found") }
+        if found != want && (found != NEWLINE || !p.paren_newlines) {
+            r.fix(f, i, "SpaceAfterOpen", "Expected $want space after open parenthesis; ${gap(found)} found")
+            f.set_gap(i + 1, 1, found, want, mut r)
+        }
     } else if i >= 2 {
         let found = if f.k(i - 1) != T_WHITESPACE { 0 } else if f.line(i - 2) != f.line(i) { NEWLINE } else { f.length(i - 1) }
-        if found != want && (found != NEWLINE || !p.paren_newlines) { r.fix(f, i, "SpaceBeforeClose", "Expected $want space before close parenthesis; ${gap(found)} found") }
+        if found != want && (found != NEWLINE || !p.paren_newlines) {
+            r.fix(f, i, "SpaceBeforeClose", "Expected $want space before close parenthesis; ${gap(found)} found")
+            f.set_gap(i - 1, -1, found, want, mut r)
+        }
     }
     ON
 }
@@ -636,7 +707,15 @@ pub fn space_indent(f: File, mut r: Report) -> i64 {
         if (k == T_DOC_COMMENT_WHITESPACE || k == T_COMMENT) && same(content, " ") { continue }
         if tabs == size / tab && spaces == size % tab && !(tabs > 0 && tab_after) { continue }
         let text = "Tabs must be used to indent lines; spaces are not allowed"
-        if k == T_END_HEREDOC || k == T_END_NOWDOC { r.error(f, i, "SpacesUsedHeredocCloser", text) } else { r.fix(f, i, "SpacesUsed", text) }
+        if k == T_END_HEREDOC || k == T_END_NOWDOC { r.error(f, i, "SpacesUsedHeredocCloser", text) } else {
+            r.fix(f, i, "SpacesUsed", text)
+            if r.fixing {
+                let now = ""
+                for _t in 0..(size / tab) { now.push_byte('\t') }
+                let all = f.source(i)
+                r.put(i, "$now${blanks(size % tab)}${text_of(all[content.len..all.len])}")
+            }
+        }
     }
     f.n
 }
@@ -644,6 +723,7 @@ pub fn space_indent(f: File, mut r: Report) -> i64 {
 pub fn heredoc_identifier(f: File, i: i64, mut r: Report) -> i64 {
     if holds(f.text(i), ' ') || holds(f.text(i), '\t') {
         r.fix(f, i, "SpaceFound", "There should be no space between the <<< and the heredoc/nowdoc identifier string. Found: ${f.string(i)}")
+        r.put(i, f.string(i).replace(" ", "").replace("\t", ""))
     }
     ON
 }
@@ -690,17 +770,26 @@ pub fn language_construct(f: File, i: i64, mut r: Report) -> i64 {
             end = x
         }
         let text = "Language constructs must be followed by a single space; expected 1 space between YIELD FROM found \"${shown(found)}\""
-        if comment { r.error(f, i, "IncorrectYieldFromWithComment", text) } else { r.fix(f, i, "IncorrectYieldFrom", text) }
+        if comment { r.error(f, i, "IncorrectYieldFromWithComment", text) } else {
+            r.fix(f, i, "IncorrectYieldFrom", text)
+            let t = trim_both(bytes_of(found))
+            r.begin()
+            r.put(i, "${text_of(t[0..5])} ${text_of(t[(t.len - 4)..t.len])}")
+            r.clear(i + 1, end + 1)
+            r.end()
+        }
         return end + 1
     }
     if f.k(i + 1) == T_WHITESPACE {
         if !f.is(i + 1, " ") {
             r.fix(f, i, "IncorrectSingle", "Language constructs must be followed by a single space; expected 1 space but found \"${shown(f.string(i + 1))}\"")
+            r.put(i + 1, " ")
         }
     } else if f.k(i + 1) != T_OPEN_PARENTHESIS {
         let a = f.string(i)
         let b = f.string(i + 1)
         r.fix(f, i, "Incorrect", "Language constructs must be followed by a single space; expected \"$a $b\" but found \"$a$b\"")
+        r.after(i, " ")
     }
     ON
 }

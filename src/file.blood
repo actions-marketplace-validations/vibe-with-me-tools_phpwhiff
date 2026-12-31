@@ -310,6 +310,12 @@ pub fn trim_both(b: [u8]) -> [u8] {
     t[0..e]
 }
 
+pub fn trim_tail(b: [u8]) -> [u8] {
+    let e = b.len
+    while e > 0 && is_trimmed(b[e - 1]) { e -= 1 }
+    b[0..e]
+}
+
 /// Whether `b` holds any upper-case letter A to Z.
 pub fn has_upper(b: [u8]) -> bool {
     for c in b { if c >= 'A' && c <= 'Z' { return true } }

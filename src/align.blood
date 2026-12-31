@@ -121,6 +121,7 @@ priv fn File.align(f: File, i: i64, until: i64, p: Props, mut r: Report) -> i64 
         let kind = if one { "Incorrect" } else { "NotSame" }
         let text = "Equals sign not aligned ${if one { "correctly" } else { "with surrounding assignments" }}; expected ${spaces(a.want)} but found ${spaces(a.found)}"
         if p.align_error { r.fix(f, a.token, kind, text) } else { r.warn_fix(f, a.token, "${kind}Warning", text) }
+        if a.found == 0 { r.before(a.token, blanks(a.want)) } else { r.put(a.token - 1, blanks(a.want)) }
     }
     if stopped >= 0 { f.align(stopped, -1, p, mut r) } else if done >= 0 { done } else { x + 1 }
 }
