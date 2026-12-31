@@ -9,19 +9,21 @@ for f in src/bad.php src/deep/worse.php tests/ThingTest.php src/old.inc src/page
 printf '<?php\n\nnamespace App;\n\nclass Good\n{\n}\n' > src/Good.php; printf '<?php\n// %0130d\n$a = 1;\n' 1 > src/long.php
 printf '<?php\n// phpcs:ignoreFile\nclass a{}\n' > src/skip.php; printf '<?php\r\n$a=(int)TRUE;\r\n' > src/dos.php; : > src/empty.php
 printf '<?php\n$a=1; // phpcs:ignore\n// phpcs:disable PSR12.Operators\n$b=2;\n// phpcs:enable\n$c=3;\n' > src/notes.php
-printf '<?php\nif ($a) {\n$b=1;' > src/broken.php; chmod 755 src/bad.php; ln -s bad.php src/link.php
+printf '<?php\nif ($a) {\n$b=1;' > src/broken.php; chmod 755 src/bad.php; ln -s bad.php src/lnk.php
 cat > two.xml <<'X'
 <ruleset name="Two"><file>src/bad.php</file><file>src/dos.php</file><rule ref="PSR12"><exclude name="PSR12.Operators"/></rule>
 <rule ref="Generic.PHP.LowerCaseConstant" phpcs-only="true"/><rule ref="Generic.Formatting.SpaceAfterCast" phpcbf-only="true"/></ruleset>
 X
 same=0; differ=0
-# The two name the files in another order.
-clean() { sed -E -e 's/^Time: .*$/Time/' -e 's/^\S* *([0-9]+ \/ [0-9]+ \([0-9]+%\))$/\1/' | sort; }
+# The two name the files in another order. phpcbf also calls a file that a link leads to by the name it meets first,
+# which depends on the disk; phpwhiff takes its own name.
+clean() { sed -E -e 's/^Time: .*$/Time/' -e 's#src/lnk\.php#src/bad.php#' -e 's/^\S* *([0-9]+ \/ [0-9]+ \([0-9]+%\))$/\1/' | sort; }
 try() {
     rm -rf "$tmp/p" "$tmp/a"; cp -a "$tmp/start" "$tmp/p"; cd "$tmp/p"
     php "$phpcbf" "$@" < "${INPUT:-/dev/null}" 2>/dev/null > "$tmp/o"; local x=$?; clean < "$tmp/o" > "$tmp/ao"
     cd "$tmp"; mv p a; cp -a start p; cd p
     "$whiff" --fix "$@" < "${INPUT:-/dev/null}" 2>/dev/null > "$tmp/o"; local y=$?; clean < "$tmp/o" > "$tmp/bo"
+    if [ -e "$tmp/a/src/lnk.php.fixed" ]; then mv "$tmp/a/src/lnk.php.fixed" "$tmp/a/src/bad.php.fixed"; fi
     if [ $x = 3 ] && [ $y = 3 ]; then : > "$tmp/ao"; : > "$tmp/bo"; fi
     if [ $x = $y ] && cmp -s "$tmp/ao" "$tmp/bo" && diff -r "$tmp/a" "$tmp/p" > /dev/null &&
         [ "$(cd "$tmp/a"; stat -c '%n %a %F' src/*)" = "$(stat -c '%n %a %F' src/*)" ]; then same=$((same+1))
@@ -29,7 +31,7 @@ try() {
 }
 P=--standard=PSR12
 try $P .; try $P src; try $P src/Good.php; try $P src/bad.php; try $P src/long.php; try $P src/skip.php; try $P src/empty.php; try $P src/dos.php
-try $P src/notes.php; try $P --ignore-annotations src/notes.php; try $P src/broken.php; try $P src/link.php; try $P -l src; try $P --ignore='*/deep/*' .
+try $P src/notes.php; try $P --ignore-annotations src/notes.php; try $P src/broken.php; try $P src/lnk.php; try $P -l src; try $P --ignore='*/deep/*' .
 try $P -p src; try $P -q src; try $P -n src; try $P --suffix=.fixed src; try $P --suffix=.fixed src/Good.php; try $P --extensions=inc,phtml src
 try $P --sniffs=PSR12.Classes.ClosingBrace,Generic.WhiteSpace.DisallowTabIndent src; try $P --exclude=PSR12.Operators.OperatorSpacing src
 try $P --tab-width=8 src; try $P --parallel=2 .; try $P --basepath=. src; try $P --severity=6 src; try $P --report=json src; try $P --colors src/bad.php
